@@ -1,6 +1,57 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* PALASH AI theme: cream surface, green primary, gold accent (Musafir-style palette).
+   Remapping the Tailwind scales here recolors every existing component without touching its markup. */
+@theme {
+  --color-white: #fffdf8;
+  --color-slate-50: #faf6ec;
+  --color-slate-100: #f3eddd;
+  --color-slate-200: #e6dfcb;
+  --color-slate-300: #d3cab0;
+  --color-slate-400: #8f9381;
+  --color-slate-500: #6a7164;
+  --color-slate-600: #4f5b4b;
+  --color-slate-700: #3a4a3e;
+  --color-slate-800: #1f2e27;
+  --color-slate-900: #14211b;
+  --color-slate-950: #0b1511;
+  --color-teal-50: #eef6ef;
+  --color-teal-100: #d9eadc;
+  --color-teal-200: #b4d5bb;
+  --color-teal-300: #86b994;
+  --color-teal-400: #4f9a6a;
+  --color-teal-500: #2f7d52;
+  --color-teal-600: #226842;
+  --color-teal-700: #1b5738;
+  --color-teal-800: #15452d;
+  --color-teal-900: #0f3322;
+  --color-teal-950: #08201a;
+  --color-emerald-50: #eef6ef;
+  --color-emerald-100: #d9eadc;
+  --color-emerald-200: #b4d5bb;
+  --color-emerald-300: #86b994;
+  --color-emerald-400: #4f9a6a;
+  --color-emerald-500: #2f7d52;
+  --color-emerald-600: #226842;
+  --color-emerald-700: #1b5738;
+  --color-emerald-800: #15452d;
+  --color-emerald-900: #0f3322;
+  --color-emerald-950: #08201a;
+  --color-amber-50: #fdf8e6;
+  --color-amber-100: #faedc0;
+  --color-amber-200: #f4db86;
+  --color-amber-300: #e9c44f;
+  --color-amber-400: #d9ac2b;
+  --color-amber-500: #c4931a;
+  --color-amber-600: #a47612;
+  --color-amber-700: #815b10;
+  --color-amber-800: #664813;
+  --color-amber-900: #543b13;
+  --color-amber-950: #3a280d;
+  --ease-out-soft: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
 @layer base {
   :root {
     --font-display: 'Plus Jakarta Sans', system-ui, sans-serif;
@@ -17,7 +68,7 @@
     min-width: 320px;
     min-height: 100vh;
     font-family: var(--font-sans);
-    background: #f4f7f5;
+    background: #faf6ec;
   }
 
   h1, h2, h3, .font-display {
@@ -33,13 +84,13 @@
   }
 
   button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
-    outline: 3px solid rgb(13 148 136 / 32%);
+    outline: 3px solid rgb(217 172 43 / 45%);
     outline-offset: 2px;
   }
 
   ::selection {
-    color: #064e3b;
-    background: #ccfbf1;
+    color: #0f3322;
+    background: #f4db86;
   }
 }
 
@@ -53,12 +104,12 @@
 
 .workspace-shell {
   background:
-    radial-gradient(ellipse at 82% 0%, rgb(20 184 166 / 5%), transparent 34%),
-    #f4f7f5;
+    radial-gradient(ellipse at 82% 0%, rgb(217 172 43 / 9%), transparent 34%),
+    #faf6ec;
 }
 
 .dark .workspace-shell {
-  background: #080f0e;
+  background: #0b1511;
 }
 
 .workspace-sidebar {
@@ -66,41 +117,41 @@
   top: 0;
   height: 100dvh;
   flex: 0 0 258px;
-  border-color: #e8efeb;
+  border-color: #ebe4d0;
   box-shadow: 8px 0 28px rgb(15 23 42 / 2%);
 }
 
 .dark .workspace-sidebar {
-  border-color: #1e302c;
+  border-color: #243a2f;
   box-shadow: 8px 0 28px rgb(0 0 0 / 8%);
 }
 
 .workspace-nav-item.is-active {
-  color: #0f766e;
-  background: #e8f5f0;
-  box-shadow: inset 3px 0 0 #0f766e;
+  color: #1b5738;
+  background: #e9f1e4;
+  box-shadow: inset 3px 0 0 #d9ac2b;
 }
 
 .dark .workspace-nav-item.is-active {
-  color: #99f6e4;
-  background: rgb(13 148 136 / 15%);
-  box-shadow: inset 3px 0 0 #2dd4bf;
+  color: #b4d5bb;
+  background: rgb(79 154 106 / 16%);
+  box-shadow: inset 3px 0 0 #d9ac2b;
 }
 
 .workspace-profile {
-  border-color: #e7eeea;
+  border-color: #ebe4d0;
 }
 
 .workspace-main section.rounded-xl,
 .workspace-main article.rounded-xl {
-  border-color: #e5ece8;
+  border-color: #ebe4d0;
   border-radius: 18px;
   box-shadow: 0 5px 18px rgb(15 23 42 / 3%);
 }
 
 .dark .workspace-main section.rounded-xl,
 .dark .workspace-main article.rounded-xl {
-  border-color: #243530;
+  border-color: #243a2f;
   box-shadow: 0 5px 18px rgb(0 0 0 / 10%);
 }
 
@@ -135,6 +186,116 @@
   .workspace-main {
     padding-bottom: calc(90px + env(safe-area-inset-bottom));
   }
+}
+
+/* Seamless header: no divider line, same surface as the page, uniform icon buttons. */
+.app-header.app-header {
+  border-bottom: 0;
+  background: color-mix(in srgb, var(--color-slate-50) 90%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+.dark .app-header.app-header {
+  background: color-mix(in srgb, var(--color-slate-950) 88%, transparent);
+}
+
+.app-header button:not(.header-stop) {
+  min-width: 42px;
+  min-height: 42px;
+  border-radius: 13px;
+  border: 1px solid #e6dfcb;
+  background: #fffdf8;
+  color: #1b5738;
+  box-shadow: 0 1px 2px rgb(20 33 27 / 5%);
+  transition: transform 0.18s var(--ease-out-soft), box-shadow 0.18s var(--ease-out-soft), background-color 0.18s;
+}
+
+.app-header button:not(.header-stop):hover {
+  background: #f3eddd;
+  box-shadow: 0 4px 12px rgb(20 33 27 / 8%);
+}
+
+.dark .app-header button:not(.header-stop) {
+  border-color: #243a2f;
+  background: #14211b;
+  color: #b4d5bb;
+}
+
+.dark .app-header button:not(.header-stop):hover {
+  background: #1f2e27;
+}
+
+.app-header .header-stop {
+  min-height: 42px;
+  border-radius: 13px;
+}
+
+/* Motion */
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes slide-in-left {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+
+.view-enter {
+  animation: fade-in 0.28s ease-out both;
+}
+
+.workspace-main section.rounded-xl,
+.workspace-main article.rounded-xl {
+  animation: rise-in 0.5s var(--ease-out-soft) both;
+  transition: box-shadow 0.25s var(--ease-out-soft), transform 0.25s var(--ease-out-soft);
+}
+
+.workspace-main section.rounded-xl:nth-child(2), .workspace-main article.rounded-xl:nth-child(2) { animation-delay: 0.05s; }
+.workspace-main section.rounded-xl:nth-child(3), .workspace-main article.rounded-xl:nth-child(3) { animation-delay: 0.1s; }
+.workspace-main section.rounded-xl:nth-child(4), .workspace-main article.rounded-xl:nth-child(4) { animation-delay: 0.15s; }
+.workspace-main section.rounded-xl:nth-child(5), .workspace-main article.rounded-xl:nth-child(5) { animation-delay: 0.2s; }
+.workspace-main section.rounded-xl:nth-child(n+6), .workspace-main article.rounded-xl:nth-child(n+6) { animation-delay: 0.25s; }
+
+.workspace-main section.rounded-xl:hover,
+.workspace-main article.rounded-xl:hover {
+  box-shadow: 0 10px 28px rgb(20 33 27 / 8%);
+}
+
+.workspace-main button,
+.workspace-sidebar button,
+.workspace-mobile-nav button,
+.app-header button {
+  transition: transform 0.15s var(--ease-out-soft), background-color 0.18s, color 0.18s, box-shadow 0.18s;
+}
+
+.workspace-main button:active,
+.workspace-sidebar button:active,
+.workspace-mobile-nav button:active,
+.app-header button:active {
+  transform: scale(0.96);
+}
+
+.workspace-nav-item {
+  transition: background-color 0.2s, color 0.2s, box-shadow 0.25s var(--ease-out-soft), padding-left 0.2s;
+}
+
+.workspace-nav-item:not(.is-active):hover {
+  padding-left: 16px;
+}
+
+.drawer-backdrop {
+  animation: fade-in 0.2s ease-out both;
+}
+
+.drawer-panel {
+  animation: slide-in-left 0.28s var(--ease-out-soft) both;
 }
 
 @media (prefers-reduced-motion: reduce) {

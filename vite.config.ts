@@ -19,8 +19,8 @@ export default defineConfig(() => {
           short_name: 'PALASH AI',
           description:
             'Autonomous AI Agent Platform for multi-agent engineering, repository automation, database governance, and business operations.',
-          theme_color: '#0f172a',
-          background_color: '#0f172a',
+          theme_color: '#faf6ec',
+          background_color: '#faf6ec',
           display: 'standalone',
           start_url: '/',
           scope: '/',

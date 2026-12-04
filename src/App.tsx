@@ -21,6 +21,7 @@ import {
 import { AgentsChatView } from './components/AgentsChatView';
 import { ApprovalsSecurityView } from './components/ApprovalsSecurityView';
 import { AuthGate } from './components/AuthGate';
+import { BrandMark } from './components/BrandMark';
 import { BusinessFinanceView } from './components/BusinessFinanceView';
 import { DatabaseConsoleView } from './components/DatabaseConsoleView';
 import { EngineeringGitHubView } from './components/EngineeringGitHubView';
@@ -540,7 +541,7 @@ export default function App() {
       {/* Desktop Sidebar */}
       <aside className="workspace-sidebar hidden lg:flex lg:w-[258px] lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white dark:lg:border-slate-800 dark:lg:bg-slate-900">
         <div className="flex h-[76px] items-center gap-3 border-b border-slate-100 px-5 dark:border-slate-800">
-          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-teal-700 text-white shadow-sm"><Bot className="h-5 w-5" aria-hidden="true" /></div>
+          <BrandMark className="h-10 w-10 shrink-0 drop-shadow-sm" />
           <div className="min-w-0">
             <p className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-white">PALASH AI</p>
             <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400">Owner workspace</p>
@@ -579,7 +580,7 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col pb-20 lg:pb-0">
         {/* Top Bar Contract: Breadcrumb / Brand left, concise controls right */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-xs sm:h-16 sm:px-6 dark:border-slate-800 dark:bg-slate-900/95">
+        <header className="app-header sticky top-0 z-30 flex h-16 items-center justify-between gap-3 px-3 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
@@ -589,6 +590,7 @@ export default function App() {
             >
               <Menu className="h-4 w-4" />
             </button>
+            <BrandMark className="h-9 w-9 shrink-0 lg:hidden" />
             <div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-[0.15em] text-teal-700 dark:text-teal-400">PALASH AI / OWNER CONSOLE</p><h1 className="truncate font-display text-base font-bold text-slate-900 dark:text-white sm:text-lg">{currentNavMeta.label}</h1></div>
           </div>
 
@@ -624,7 +626,7 @@ export default function App() {
                 )
               }
               disabled={busyAction === 'emergency-stop'}
-              className={`inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg px-3 text-xs font-semibold transition-colors ${
+              className={`header-stop inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg px-3 text-xs font-semibold transition-colors ${
                 overview?.emergencyStop
                   ? 'bg-emerald-600 text-white hover:bg-emerald-700'
                   : 'border border-red-300 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300'
@@ -638,7 +640,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="workspace-main mx-auto w-full max-w-[1540px] flex-1 p-3 sm:p-5 xl:p-7">
+        <main key={section} className="workspace-main view-enter mx-auto w-full max-w-[1540px] flex-1 p-3 sm:p-5 xl:p-7">
           {banner && (
             <div
               role={banner.kind === 'error' ? 'alert' : 'status'}
@@ -774,8 +776,8 @@ export default function App() {
 
       {/* Mobile Full Navigation Drawer */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 flex bg-slate-950/60 backdrop-blur-xs lg:hidden">
-          <div className="flex w-72 flex-col bg-white p-5 dark:bg-slate-900">
+        <div className="drawer-backdrop fixed inset-0 z-50 flex bg-slate-950/60 backdrop-blur-xs lg:hidden">
+          <div className="drawer-panel flex w-72 flex-col bg-white p-5 dark:bg-slate-900">
             <div className="flex items-center justify-between border-b border-slate-200 pb-4 dark:border-slate-800">
               <span className="font-display text-base font-bold text-slate-900 dark:text-white">
                 PALASH AI
