@@ -22,6 +22,7 @@ export type ActionType =
 
 export type NavSection =
   | 'overview'
+  | 'orders'
   | 'agents'
   | 'github'
   | 'database'

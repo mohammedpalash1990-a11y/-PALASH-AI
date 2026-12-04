@@ -3,6 +3,7 @@ import {
   Activity,
   BookOpen,
   Bot,
+  ClipboardList,
   Database,
   Download,
   FolderKanban,
@@ -27,6 +28,7 @@ import { DatabaseConsoleView } from './components/DatabaseConsoleView';
 import { EngineeringGitHubView } from './components/EngineeringGitHubView';
 import { MonitoringAuditView } from './components/MonitoringAuditView';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { OrdersDeskView } from './components/OrdersDeskView';
 import { OverviewView } from './components/OverviewView';
 import { ProjectsCenterView } from './components/ProjectsCenterView';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -51,6 +53,7 @@ const SESSION_TOKEN_KEY = 'palash-ai-owner-session';
 
 const NAV_ITEMS: Array<{ id: NavSection; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'overview', label: 'Home', shortLabel: 'Home', icon: LayoutDashboard },
+  { id: 'orders', label: 'Orders & Customers', shortLabel: 'Orders', icon: ClipboardList },
   { id: 'agents', label: 'AI Assistant & Tasks', shortLabel: 'AI', icon: Bot },
   { id: 'approvals', label: 'Approvals & Safety', shortLabel: 'Review', icon: ShieldCheck },
   { id: 'projects', label: 'Projects', shortLabel: 'Projects', icon: FolderKanban },
@@ -678,6 +681,10 @@ export default function App() {
                   onExecuteTask={handleExecuteTask}
                   busyAction={busyAction}
                 />
+              )}
+
+              {section === 'orders' && (
+                <OrdersDeskView token={token} emergencyStop={overview.emergencyStop} />
               )}
 
               {section === 'agents' && (

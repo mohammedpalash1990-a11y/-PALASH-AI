@@ -1,0 +1,531 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Check, Copy, KeyRound, RefreshCw, Send, X } from 'lucide-react';
+
+type OrderStatus = 'new' | 'accepted' | 'preparing' | 'ready' | 'completed' | 'cancelled';
+
+interface OrderRecord {
+  id: number;
+  source: string;
+  externalId: string;
+  customerName: string;
+  customerContact: string | null;
+  customerChannel: 'whatsapp' | 'facebook' | 'none';
+  items: Array<{ name: string; quantity: number; price: number }>;
+  total: number;
+  currency: string;
+  note: string;
+  status: OrderStatus;
+  decision: 'auto' | 'owner';
+  decisionReasons: string[];
+  createdAt: string;
+}
+
+interface OutboxRecord {
+  id: number;
+  orderId: number | null;
+  channel: string;
+  recipient: string;
+  kind: string;
+  body: string;
+  status: 'draft' | 'sending' | 'sent' | 'failed' | 'cancelled';
+  error: string | null;
+  createdAt: string;
+}
+
+interface Settings {
+  businessName: string;
+  orders: {
+    autoAccept: boolean;
+    maxAutoTotal: number;
+    maxAutoItems: number;
+    requireContact: boolean;
+    blockedItems: string[];
+    openHours: { enabled: boolean; open: string; close: string; utcOffsetMinutes: number };
+  };
+  messaging: {
+    mode: 'draft' | 'auto';
+    templates: Record<'accepted' | 'preparing' | 'ready' | 'completed' | 'cancelled' | 'needs_owner', string>;
+  };
+  busy: { message: string };
+}
+
+interface OrdersDeskViewProps {
+  token: string;
+  emergencyStop: boolean;
+}
+
+type Tab = 'orders' | 'messages' | 'rules';
+
+const STATUS_LABEL: Record<OrderStatus, string> = {
+  new: 'New',
+  accepted: 'Accepted',
+  preparing: 'Preparing',
+  ready: 'Ready',
+  completed: 'Completed',
+  cancelled: 'Cancelled',
+};
+
+const STATUS_STYLE: Record<OrderStatus, string> = {
+  new: 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300',
+  accepted: 'bg-teal-100 text-teal-800 dark:bg-teal-500/15 dark:text-teal-300',
+  preparing: 'bg-teal-100 text-teal-800 dark:bg-teal-500/15 dark:text-teal-300',
+  ready: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300',
+  completed: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
+  cancelled: 'bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-300',
+};
+
+const NEXT_ACTIONS: Record<OrderStatus, Array<{ to: OrderStatus; label: string; primary?: boolean }>> = {
+  new: [{ to: 'accepted', label: 'Accept', primary: true }, { to: 'cancelled', label: 'Cancel' }],
+  accepted: [{ to: 'preparing', label: 'Preparing', primary: true }, { to: 'ready', label: 'Ready' }, { to: 'cancelled', label: 'Cancel' }],
+  preparing: [{ to: 'ready', label: 'Ready', primary: true }, { to: 'cancelled', label: 'Cancel' }],
+  ready: [{ to: 'completed', label: 'Complete', primary: true }, { to: 'cancelled', label: 'Cancel' }],
+  completed: [],
+  cancelled: [],
+};
+
+const TEMPLATE_LABEL: Record<keyof Settings['messaging']['templates'], string> = {
+  needs_owner: 'Order received (waiting for owner)',
+  accepted: 'Order accepted',
+  preparing: 'Preparing',
+  ready: 'Ready',
+  completed: 'Completed',
+  cancelled: 'Cancelled',
+};
+
+const inputClass =
+  'w-full min-h-[42px] rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:border-teal-600 focus:outline-hidden dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
+const btnPrimary =
+  'inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50';
+const btnGhost =
+  'inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800';
+
+export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergencyStop }) => {
+  const [tab, setTab] = useState<Tab>('orders');
+  const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [messages, setMessages] = useState<OutboxRecord[]>([]);
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [ingest, setIngest] = useState<{ configured: boolean; rotatedAt: string | null } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
+  const [filter, setFilter] = useState<'open' | 'all'>('open');
+  const [secret, setSecret] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [blockedText, setBlockedText] = useState('');
+  const [test, setTest] = useState({ name: '', phone: '', item: '', quantity: '1', price: '' });
+
+  const request = useCallback(
+    async (path: string, init: RequestInit = {}) => {
+      const res = await fetch(path, {
+        ...init,
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...(init.headers || {}) },
+      });
+      const data = await res.json().catch(() => ({}));
+      return { ok: res.ok, status: res.status, data };
+    },
+    [token],
+  );
+
+  const load = useCallback(
+    async (quiet = false) => {
+      if (!quiet) setLoading(true);
+      try {
+        const [o, m, s] = await Promise.all([
+          request('/api/orders?limit=100'),
+          request('/api/outbox?limit=100'),
+          request('/api/business/settings'),
+        ]);
+        if (o.ok) setOrders(o.data.orders || []);
+        if (m.ok) setMessages(m.data.messages || []);
+        if (s.ok) {
+          setSettings(s.data.settings);
+          setIngest(s.data.ingest);
+          setBlockedText((s.data.settings.orders.blockedItems || []).join(', '));
+        }
+        if (!o.ok && !quiet) setNotice({ kind: 'error', text: o.data.error || 'Could not load orders.' });
+      } finally {
+        if (!quiet) setLoading(false);
+      }
+    },
+    [request],
+  );
+
+  useEffect(() => {
+    load();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') load(true);
+    }, 20000);
+    return () => window.clearInterval(timer);
+  }, [load]);
+
+  const visibleOrders = useMemo(
+    () => (filter === 'all' ? orders : orders.filter((o) => o.status !== 'completed' && o.status !== 'cancelled')),
+    [orders, filter],
+  );
+  const newCount = orders.filter((o) => o.status === 'new').length;
+  const draftCount = messages.filter((m) => m.status === 'draft' || m.status === 'failed').length;
+
+  const run = async (key: string, task: () => Promise<void>) => {
+    setBusy(key);
+    setNotice(null);
+    try {
+      await task();
+    } catch {
+      setNotice({ kind: 'error', text: 'Network error. Please try again.' });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const changeStatus = (order: OrderRecord, to: OrderStatus) =>
+    run(`order-${order.id}`, async () => {
+      const r = await request(`/api/orders/${order.id}/status`, { method: 'POST', body: JSON.stringify({ status: to }) });
+      if (!r.ok) setNotice({ kind: 'error', text: r.data.error || 'Status change failed.' });
+      await load(true);
+    });
+
+  const sendMessage = (m: OutboxRecord) =>
+    run(`msg-${m.id}`, async () => {
+      const r = await request(`/api/outbox/${m.id}/send`, { method: 'POST' });
+      setNotice(r.ok ? { kind: 'info', text: 'Message sent.' } : { kind: 'error', text: r.data.message?.error || r.data.error || 'Sending failed.' });
+      await load(true);
+    });
+
+  const cancelMessage = (m: OutboxRecord) =>
+    run(`msg-${m.id}`, async () => {
+      const r = await request(`/api/outbox/${m.id}/cancel`, { method: 'POST' });
+      if (!r.ok) setNotice({ kind: 'error', text: r.data.error || 'Could not cancel.' });
+      await load(true);
+    });
+
+  const saveSettings = () =>
+    run('settings', async () => {
+      if (!settings) return;
+      const payload = {
+        ...settings,
+        orders: { ...settings.orders, blockedItems: blockedText.split(',').map((x) => x.trim()).filter(Boolean) },
+      };
+      const r = await request('/api/business/settings', { method: 'PUT', body: JSON.stringify(payload) });
+      if (r.ok) {
+        setSettings(r.data.settings);
+        setNotice({ kind: 'info', text: 'Rules saved.' });
+      } else {
+        setNotice({ kind: 'error', text: r.data.error || 'Could not save rules.' });
+      }
+    });
+
+  const rotateSecret = () => {
+    if (ingest?.configured && !window.confirm('Create a new secret? The old one will stop working immediately.')) return;
+    run('secret', async () => {
+      const r = await request('/api/business/ingest-secret/rotate', { method: 'POST' });
+      if (r.ok) {
+        setSecret(r.data.secret);
+        setCopied(false);
+        await load(true);
+      } else {
+        setNotice({ kind: 'error', text: r.data.error || 'Could not create a secret.' });
+      }
+    });
+  };
+
+  const createTestOrder = (e: React.FormEvent) => {
+    e.preventDefault();
+    run('test-order', async () => {
+      const r = await request('/api/orders', {
+        method: 'POST',
+        body: JSON.stringify({
+          externalId: `manual-${Date.now()}`,
+          customer: { name: test.name, contact: test.phone, channel: test.phone ? 'whatsapp' : 'none' },
+          items: [{ name: test.item, quantity: Number(test.quantity) || 1, price: Number(test.price) || 0 }],
+        }),
+      });
+      if (r.ok) {
+        setTest({ name: '', phone: '', item: '', quantity: '1', price: '' });
+        setNotice({ kind: 'info', text: r.data.order.status === 'accepted' ? 'Order accepted automatically.' : 'Order added and waiting for you.' });
+        await load(true);
+      } else {
+        setNotice({ kind: 'error', text: r.data.error || 'Could not create the order.' });
+      }
+    });
+  };
+
+  const copySecret = async () => {
+    if (!secret) return;
+    try {
+      await navigator.clipboard.writeText(secret);
+      setCopied(true);
+    } catch {
+      setNotice({ kind: 'error', text: 'Copy failed. Select the secret and copy it manually.' });
+    }
+  };
+
+  const setOrderRule = (patch: Partial<Settings['orders']>) =>
+    setSettings((s) => (s ? { ...s, orders: { ...s.orders, ...patch } } : s));
+
+  const webhookUrl = `${window.location.origin}/api/hooks/orders`;
+
+  const tabButton = (id: Tab, label: string, badge?: number) => (
+    <button
+      key={id}
+      type="button"
+      onClick={() => setTab(id)}
+      className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg px-4 text-sm font-semibold ${
+        tab === id ? 'bg-teal-700 text-white' : 'border border-slate-200 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+      }`}
+    >
+      {label}
+      {badge ? <span className="rounded-full bg-amber-400 px-1.5 text-[11px] font-bold text-amber-950">{badge}</span> : null}
+    </button>
+  );
+
+  if (loading) return <div className="py-16 text-center text-sm text-slate-500">Loading orders...</div>;
+
+  return (
+    <div className="space-y-5">
+      <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap gap-2">
+          {tabButton('orders', 'Orders', newCount)}
+          {tabButton('messages', 'Customer messages', draftCount)}
+          {tabButton('rules', 'Rules & connection')}
+        </div>
+        <button type="button" onClick={() => load(true)} className={btnGhost} aria-label="Refresh">
+          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Refresh
+        </button>
+      </section>
+
+      {emergencyStop && (
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
+          Emergency Stop is active. New orders wait for you and messages are blocked until you resume.
+        </div>
+      )}
+      {notice && (
+        <div
+          role={notice.kind === 'error' ? 'alert' : 'status'}
+          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-medium ${
+            notice.kind === 'error'
+              ? 'border-red-200 bg-red-50 text-red-800 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300'
+              : 'border-teal-200 bg-teal-50 text-teal-900 dark:border-teal-900/50 dark:bg-teal-950/30 dark:text-teal-200'
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss" className="p-1"><X className="h-3.5 w-3.5" /></button>
+        </div>
+      )}
+
+      {tab === 'orders' && (
+        <>
+          <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Incoming orders</h2>
+              <div className="flex gap-2">
+                {(['open', 'all'] as const).map((f) => (
+                  <button key={f} type="button" onClick={() => setFilter(f)} className={`${btnGhost} ${filter === f ? 'border-teal-600 text-teal-800 dark:text-teal-300' : ''}`}>
+                    {f === 'open' ? 'Open' : 'All'}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {visibleOrders.length === 0 ? (
+              <p className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">No orders yet. Orders pushed by your POS appear here.</p>
+            ) : (
+              <ul className="space-y-3">
+                {visibleOrders.map((order) => (
+                  <li key={order.id} className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-slate-900 dark:text-white">
+                          #{order.id} · {order.customerName || 'Customer'}
+                          <span className="ml-2 text-xs font-medium text-slate-500">{order.source}</span>
+                        </p>
+                        <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                          {order.items.map((i) => `${i.quantity}× ${i.name}`).join(', ')}
+                        </p>
+                        {order.note && <p className="mt-1 text-xs italic text-slate-500">“{order.note}”</p>}
+                        <p className="mt-1 text-[11px] text-slate-500">
+                          {order.customerContact ? `${order.customerChannel}: ${order.customerContact}` : 'No contact for updates'} ·{' '}
+                          {new Date(order.createdAt).toLocaleString()}
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-base font-bold tabular-nums text-slate-900 dark:text-white">{order.total.toFixed(2)} {order.currency}</p>
+                        <span className={`mt-1 inline-block rounded-full px-2.5 py-0.5 text-[11px] font-bold ${STATUS_STYLE[order.status]}`}>{STATUS_LABEL[order.status]}</span>
+                      </div>
+                    </div>
+                    {order.status === 'new' && order.decisionReasons.length > 0 && (
+                      <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-500/10 dark:text-amber-200">
+                        Waiting for you: {order.decisionReasons.join('; ')}
+                      </p>
+                    )}
+                    {order.decision === 'auto' && order.status !== 'new' && (
+                      <p className="mt-2 text-[11px] font-medium text-teal-700 dark:text-teal-300">Accepted automatically by your rules</p>
+                    )}
+                    {NEXT_ACTIONS[order.status].length > 0 && (
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {NEXT_ACTIONS[order.status].map((a) => (
+                          <button key={a.to} type="button" disabled={busy === `order-${order.id}`} onClick={() => changeStatus(order, a.to)} className={a.primary ? btnPrimary : btnGhost}>
+                            {a.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">Add a test order</h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Use this to try your rules before connecting a POS.</p>
+            <form onSubmit={createTestOrder} className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <input className={inputClass} placeholder="Customer name" value={test.name} onChange={(e) => setTest({ ...test, name: e.target.value })} aria-label="Customer name" />
+              <input className={inputClass} placeholder="WhatsApp number (optional)" inputMode="tel" value={test.phone} onChange={(e) => setTest({ ...test, phone: e.target.value })} aria-label="WhatsApp number" />
+              <input className={inputClass} placeholder="Item" required value={test.item} onChange={(e) => setTest({ ...test, item: e.target.value })} aria-label="Item" />
+              <input className={inputClass} placeholder="Qty" type="number" min="1" value={test.quantity} onChange={(e) => setTest({ ...test, quantity: e.target.value })} aria-label="Quantity" />
+              <input className={inputClass} placeholder="Price" type="number" min="0" step="0.01" required value={test.price} onChange={(e) => setTest({ ...test, price: e.target.value })} aria-label="Price" />
+              <button type="submit" disabled={busy === 'test-order'} className={`${btnPrimary} sm:col-span-2 lg:col-span-5`}>Add test order</button>
+            </form>
+          </section>
+        </>
+      )}
+
+      {tab === 'messages' && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Customer messages</h2>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            {settings?.messaging.mode === 'auto'
+              ? 'Auto mode: updates are sent as soon as an order changes. Failed ones can be retried here.'
+              : 'Draft mode: updates wait here until you press Send.'}
+          </p>
+          {messages.length === 0 ? (
+            <p className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">No messages yet.</p>
+          ) : (
+            <ul className="mt-4 space-y-3">
+              {messages.map((m) => (
+                <li key={m.id} className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      {m.channel} · {m.recipient}{m.orderId ? ` · order #${m.orderId}` : ''}
+                    </p>
+                    <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${m.status === 'sent' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300' : m.status === 'failed' ? 'bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-300' : m.status === 'cancelled' ? 'bg-slate-100 text-slate-500 dark:bg-slate-800' : 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300'}`}>{m.status}</span>
+                  </div>
+                  <p className="mt-2 whitespace-pre-wrap text-sm text-slate-800 dark:text-slate-100">{m.body}</p>
+                  {m.error && <p className="mt-2 text-xs text-red-700 dark:text-red-300">Error: {m.error}</p>}
+                  {(m.status === 'draft' || m.status === 'failed') && (
+                    <div className="mt-3 flex gap-2">
+                      <button type="button" disabled={busy === `msg-${m.id}` || emergencyStop} onClick={() => sendMessage(m)} className={btnPrimary}>
+                        <Send className="h-3.5 w-3.5" aria-hidden="true" /> {m.status === 'failed' ? 'Retry' : 'Send'}
+                      </button>
+                      <button type="button" disabled={busy === `msg-${m.id}`} onClick={() => cancelMessage(m)} className={btnGhost}>Discard</button>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
+      {tab === 'rules' && settings && (
+        <>
+          <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Order rules</h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              The agent accepts an order by itself only when every rule below matches. Anything else waits for you. It never rejects an order on its own.
+            </p>
+            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                Business name
+                <input className={`${inputClass} mt-1`} value={settings.businessName} onChange={(e) => setSettings({ ...settings, businessName: e.target.value })} />
+              </label>
+              <label className="flex min-h-[42px] items-center gap-3 self-end text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <input type="checkbox" className="h-5 w-5 accent-teal-700" checked={settings.orders.autoAccept} onChange={(e) => setOrderRule({ autoAccept: e.target.checked })} />
+                Accept matching orders automatically
+              </label>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                Highest total to auto-accept
+                <input type="number" min="0" className={`${inputClass} mt-1`} value={settings.orders.maxAutoTotal} onChange={(e) => setOrderRule({ maxAutoTotal: Number(e.target.value) })} />
+              </label>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                Most items to auto-accept
+                <input type="number" min="1" className={`${inputClass} mt-1`} value={settings.orders.maxAutoItems} onChange={(e) => setOrderRule({ maxAutoItems: Number(e.target.value) })} />
+              </label>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 sm:col-span-2">
+                Items that always need you (separate with commas)
+                <input className={`${inputClass} mt-1`} value={blockedText} onChange={(e) => setBlockedText(e.target.value)} placeholder="e.g. catering, custom cake" />
+              </label>
+              <label className="flex min-h-[42px] items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100 sm:col-span-2">
+                <input type="checkbox" className="h-5 w-5 accent-teal-700" checked={settings.orders.requireContact} onChange={(e) => setOrderRule({ requireContact: e.target.checked })} />
+                Only auto-accept when the customer left a contact number
+              </label>
+              <label className="flex min-h-[42px] items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100 sm:col-span-2">
+                <input type="checkbox" className="h-5 w-5 accent-teal-700" checked={settings.orders.openHours.enabled} onChange={(e) => setOrderRule({ openHours: { ...settings.orders.openHours, enabled: e.target.checked } })} />
+                Only auto-accept during opening hours
+              </label>
+              {settings.orders.openHours.enabled && (
+                <div className="grid grid-cols-3 gap-3 sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">Opens
+                    <input type="time" className={`${inputClass} mt-1`} value={settings.orders.openHours.open} onChange={(e) => setOrderRule({ openHours: { ...settings.orders.openHours, open: e.target.value } })} />
+                  </label>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">Closes
+                    <input type="time" className={`${inputClass} mt-1`} value={settings.orders.openHours.close} onChange={(e) => setOrderRule({ openHours: { ...settings.orders.openHours, close: e.target.value } })} />
+                  </label>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">UTC offset (min)
+                    <input type="number" className={`${inputClass} mt-1`} value={settings.orders.openHours.utcOffsetMinutes} onChange={(e) => setOrderRule({ openHours: { ...settings.orders.openHours, utcOffsetMinutes: Number(e.target.value) } })} />
+                  </label>
+                </div>
+              )}
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Customer updates</h2>
+            <label className="mt-3 block text-xs font-semibold text-slate-700 dark:text-slate-200">
+              How updates are sent
+              <select className={`${inputClass} mt-1`} value={settings.messaging.mode} onChange={(e) => setSettings({ ...settings, messaging: { ...settings.messaging, mode: e.target.value as 'draft' | 'auto' } })}>
+                <option value="draft">Draft: I press Send myself (safer)</option>
+                <option value="auto">Auto: send immediately when an order changes</option>
+              </select>
+            </label>
+            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+              Messages need WhatsApp Business or Facebook connected under Integrations. You can use {'{customer}'}, {'{order}'}, {'{total}'}, {'{currency}'} and {'{business}'}.
+            </p>
+            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+              {(Object.keys(TEMPLATE_LABEL) as Array<keyof Settings['messaging']['templates']>).map((key) => (
+                <label key={key} className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  {TEMPLATE_LABEL[key]}
+                  <textarea rows={3} className={`${inputClass} mt-1 py-2`} value={settings.messaging.templates[key]} onChange={(e) => setSettings({ ...settings, messaging: { ...settings.messaging, templates: { ...settings.messaging.templates, [key]: e.target.value } } })} />
+                </label>
+              ))}
+            </div>
+            <button type="button" disabled={busy === 'settings'} onClick={saveSettings} className={`${btnPrimary} mt-5 w-full sm:w-auto`}>Save rules</button>
+          </section>
+
+          <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">POS connection</h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Your POS sends each new order to this address with the secret in an <code className="font-mono">x-webhook-secret</code> header. Send status changes to the same address plus <code className="font-mono">/status</code>.
+              Keep the secret on a server, never inside a public web page.
+            </p>
+            <p className="mt-3 break-all rounded-lg bg-slate-100 px-3 py-2 font-mono text-xs text-slate-800 dark:bg-slate-950 dark:text-slate-200">{webhookUrl}</p>
+            <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
+              Secret: {ingest?.configured ? `created${ingest.rotatedAt ? ` on ${new Date(ingest.rotatedAt).toLocaleDateString()}` : ''}` : 'not created yet'}
+            </p>
+            {secret && (
+              <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-500/40 dark:bg-amber-500/10">
+                <p className="text-xs font-semibold text-amber-900 dark:text-amber-200">Copy this now. It will not be shown again.</p>
+                <p className="mt-2 break-all font-mono text-xs text-slate-900 dark:text-slate-100">{secret}</p>
+                <button type="button" onClick={copySecret} className={`${btnGhost} mt-2`}>
+                  {copied ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />} {copied ? 'Copied' : 'Copy secret'}
+                </button>
+              </div>
+            )}
+            <button type="button" disabled={busy === 'secret'} onClick={rotateSecret} className={`${btnPrimary} mt-4`}>
+              <KeyRound className="h-3.5 w-3.5" aria-hidden="true" /> {ingest?.configured ? 'Create a new secret' : 'Create secret'}
+            </button>
+          </section>
+        </>
+      )}
+    </div>
+  );
+};
