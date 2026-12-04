@@ -47,7 +47,7 @@ jobs:
               if s.count(old) != 1:
                   raise SystemExit("Business module patch target not found exactly once: " + label)
               s = s.replace(old, new, 1)
-          ctx = "pool, json, getIntegrationConfig, isEmergencyStop: async () => Boolean((await readWorkspaceState()).system?.emergencyStop)"
+          ctx = "pool, json, getIntegrationConfig, isEmergencyStop: async () => Boolean((await readWorkspaceState()).system?.emergencyStop), generateText: geminiText, env: process.env"
           sub("import { Pool } from 'pg';", "import { Pool } from 'pg';\nimport { handleBusinessHooks, handleBusinessRoutes } from '../server/business/index.ts';", 'business import')
           sub("    const identity=auth(request); if(!identity) return json({error:'Unauthorized'},401);", "    { const hook = await handleBusinessHooks(request, url, { " + ctx + " }); if (hook) return hook; }\n    const identity=auth(request); if(!identity) return json({error:'Unauthorized'},401);", 'business public hooks')
           sub("    return json({error:'Not found'},404);", "    { const biz = await handleBusinessRoutes(request, url, { " + ctx + ", identity }); if (biz) return biz; }\n    return json({error:'Not found'},404);", 'business owner routes')

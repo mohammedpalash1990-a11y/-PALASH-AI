@@ -54,7 +54,24 @@ interface OrdersDeskViewProps {
   emergencyStop: boolean;
 }
 
-type Tab = 'orders' | 'messages' | 'rules';
+type Tab = 'orders' | 'inbox' | 'messages' | 'rules';
+
+interface InboxRecord {
+  id: number;
+  channel: 'whatsapp' | 'facebook';
+  senderId: string;
+  senderName: string;
+  text: string;
+  status: 'new' | 'drafted' | 'replied' | 'dismissed';
+  outboxId: number | null;
+  createdAt: string;
+}
+
+interface MetaStatus {
+  appSecretConfigured: boolean;
+  verifyTokenConfigured: boolean;
+  aiDraftsAvailable: boolean;
+}
 
 const STATUS_LABEL: Record<OrderStatus, string> = {
   new: 'New',
@@ -103,6 +120,9 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
   const [tab, setTab] = useState<Tab>('orders');
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [messages, setMessages] = useState<OutboxRecord[]>([]);
+  const [inbox, setInbox] = useState<InboxRecord[]>([]);
+  const [meta, setMeta] = useState<MetaStatus | null>(null);
+  const [replyText, setReplyText] = useState<Record<number, string>>({});
   const [settings, setSettings] = useState<Settings | null>(null);
   const [ingest, setIngest] = useState<{ configured: boolean; rotatedAt: string | null } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -130,11 +150,15 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
     async (quiet = false) => {
       if (!quiet) setLoading(true);
       try {
-        const [o, m, s] = await Promise.all([
+        const [o, m, s, i, ms] = await Promise.all([
           request('/api/orders?limit=100'),
           request('/api/outbox?limit=100'),
           request('/api/business/settings'),
+          request('/api/inbox?limit=100'),
+          request('/api/business/meta-status'),
         ]);
+        if (i.ok) setInbox(i.data.messages || []);
+        if (ms.ok) setMeta(ms.data);
         if (o.ok) setOrders(o.data.orders || []);
         if (m.ok) setMessages(m.data.messages || []);
         if (s.ok) {
@@ -163,6 +187,7 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
     [orders, filter],
   );
   const newCount = orders.filter((o) => o.status === 'new').length;
+  const inboxCount = inbox.filter((m) => m.status === 'new' || m.status === 'drafted').length;
   const draftCount = messages.filter((m) => m.status === 'draft' || m.status === 'failed').length;
 
   const run = async (key: string, task: () => Promise<void>) => {
@@ -195,6 +220,26 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
     run(`msg-${m.id}`, async () => {
       const r = await request(`/api/outbox/${m.id}/cancel`, { method: 'POST' });
       if (!r.ok) setNotice({ kind: 'error', text: r.data.error || 'Could not cancel.' });
+      await load(true);
+    });
+
+  const inboxAction = (item: InboxRecord, action: 'dismiss' | 'redraft' | 'reply') =>
+    run(`inbox-${item.id}`, async () => {
+      const text = (replyText[item.id] || '').trim();
+      if (action === 'reply' && !text) {
+        setNotice({ kind: 'error', text: 'Write a reply first.' });
+        return;
+      }
+      const r = await request(`/api/inbox/${item.id}/${action}`, {
+        method: 'POST',
+        body: action === 'reply' ? JSON.stringify({ text }) : undefined,
+      });
+      if (r.ok) {
+        if (action === 'reply') setReplyText((t) => ({ ...t, [item.id]: '' }));
+        if (action !== 'dismiss') setNotice({ kind: 'info', text: 'Reply is ready in Customer messages. Review and send it there.' });
+      } else {
+        setNotice({ kind: 'error', text: r.data.error || 'Action failed.' });
+      }
       await load(true);
     });
 
@@ -285,6 +330,7 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap gap-2">
           {tabButton('orders', 'Orders', newCount)}
+          {tabButton('inbox', 'Inbox', inboxCount)}
           {tabButton('messages', 'Customer messages', draftCount)}
           {tabButton('rules', 'Rules & connection')}
         </div>
@@ -387,6 +433,58 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
             </form>
           </section>
         </>
+      )}
+
+      {tab === 'inbox' && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Customer inbox</h2>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Facebook and WhatsApp messages from customers. {meta?.aiDraftsAvailable ? 'The AI prepares a reply for each one; you approve it in Customer messages.' : 'AI drafting is unavailable right now; you can write replies yourself.'}
+          </p>
+          {meta && (!meta.appSecretConfigured || !meta.verifyTokenConfigured) && (
+            <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-500/10 dark:text-amber-200">
+              Not connected yet: add META_APP_SECRET and META_VERIFY_TOKEN to the backend, then open Rules &amp; connection for the steps.
+            </p>
+          )}
+          {inbox.length === 0 ? (
+            <p className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">No customer messages yet.</p>
+          ) : (
+            <ul className="mt-4 space-y-3">
+              {inbox.map((item) => (
+                <li key={item.id} className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      {item.channel} · {item.senderName || item.senderId} · {new Date(item.createdAt).toLocaleString()}
+                    </p>
+                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">{item.status}</span>
+                  </div>
+                  <p className="mt-2 whitespace-pre-wrap text-sm text-slate-800 dark:text-slate-100">{item.text}</p>
+                  {(item.status === 'new' || item.status === 'drafted') && (
+                    <div className="mt-3 space-y-2">
+                      <textarea
+                        rows={2}
+                        className={`${inputClass} py-2`}
+                        placeholder="Write your own reply"
+                        aria-label="Your reply"
+                        value={replyText[item.id] || ''}
+                        onChange={(e) => setReplyText((t) => ({ ...t, [item.id]: e.target.value }))}
+                      />
+                      <div className="flex flex-wrap gap-2">
+                        <button type="button" disabled={busy === `inbox-${item.id}`} onClick={() => inboxAction(item, 'reply')} className={btnPrimary}>Prepare my reply</button>
+                        {meta?.aiDraftsAvailable && (
+                          <button type="button" disabled={busy === `inbox-${item.id}` || emergencyStop} onClick={() => inboxAction(item, 'redraft')} className={btnGhost}>
+                            {item.status === 'drafted' ? 'New AI draft' : 'AI draft'}
+                          </button>
+                        )}
+                        <button type="button" disabled={busy === `inbox-${item.id}`} onClick={() => inboxAction(item, 'dismiss')} className={btnGhost}>Dismiss</button>
+                      </div>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       )}
 
       {tab === 'messages' && (
@@ -520,6 +618,12 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
                 </button>
               </div>
             )}
+            <p className="mt-4 text-xs text-slate-500 dark:text-slate-400">
+              Missed calls: have a phone automation app send <code className="font-mono">POST {window.location.origin}/api/hooks/missed-call</code> with the same secret header and a body like <code className="font-mono">{'{"phone":"+9665…"}'}</code>. The caller then gets your busy message (WhatsApp may only deliver it if the customer messaged you in the last 24 hours).
+            </p>
+            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+              Facebook and WhatsApp messages: in your Meta app, set the callback URL to <code className="font-mono">{window.location.origin}/api/hooks/meta</code>, use your own verify token, and put the same token and your app secret in the backend as META_VERIFY_TOKEN and META_APP_SECRET.
+            </p>
             <button type="button" disabled={busy === 'secret'} onClick={rotateSecret} className={`${btnPrimary} mt-4`}>
               <KeyRound className="h-3.5 w-3.5" aria-hidden="true" /> {ingest?.configured ? 'Create a new secret' : 'Create secret'}
             </button>

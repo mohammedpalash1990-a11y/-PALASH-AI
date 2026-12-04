@@ -16,6 +16,19 @@ import {
   saveSettings,
   verifyIngestSecret,
 } from './service.ts';
+import {
+  dismissInbox,
+  draftReply,
+  ensureInboxSchema,
+  getInboxItem,
+  listInbox,
+  parseMetaPayload,
+  queueBusyMessage,
+  queueManualReply,
+  storeInbound,
+  verifyMetaSignature,
+} from './inbox.ts';
+import type { GenerateText } from './inbox.ts';
 import type { DeliveryDeps, OutboxRecord, Queryable } from './service.ts';
 
 export interface BusinessContext {
@@ -25,6 +38,10 @@ export interface BusinessContext {
   /** Resolves true while the owner's Emergency Stop is active. Errors count as "stopped" (fail closed). */
   isEmergencyStop: () => Promise<boolean>;
   fetchImpl?: typeof fetch;
+  /** Gemini text generation; when absent, inbound messages are stored without an AI draft. */
+  generateText?: GenerateText;
+  /** Environment holding META_APP_SECRET and META_VERIFY_TOKEN. */
+  env?: Record<string, string | undefined>;
   now?: () => Date;
   identity?: { email: string; role?: string } | null;
 }
@@ -69,13 +86,14 @@ const idFrom = (value: string) => {
 /** Owner-authenticated routes. Returns null when the path is not a business route. */
 export async function handleBusinessRoutes(request: Request, url: URL, ctx: BusinessContext): Promise<Response | null> {
   const path = url.pathname;
-  const isBusinessPath = path.startsWith('/api/business/') || path === '/api/orders' || path.startsWith('/api/orders/') || path.startsWith('/api/outbox');
+  const isBusinessPath = path.startsWith('/api/business/') || path === '/api/orders' || path.startsWith('/api/orders/') || path.startsWith('/api/outbox') || path.startsWith('/api/inbox');
   if (!isBusinessPath) return null;
   const { json, pool } = ctx;
 
   try {
     if (ctx.identity && ctx.identity.role && ctx.identity.role !== 'owner') return json({ error: 'Owner access required' }, 403);
     await ensureSchema(pool);
+    await ensureInboxSchema(pool);
     const actor = ctx.identity?.email ?? 'owner';
     const now = (ctx.now ?? (() => new Date()))();
 
@@ -93,6 +111,42 @@ export async function handleBusinessRoutes(request: Request, url: URL, ctx: Busi
       const secret = await rotateIngestSecret(pool);
       await logActivity(pool, actor, 'Order webhook secret rotated');
       return json({ secret, note: 'Copy this secret now. It cannot be shown again.' }, 201);
+    }
+
+    if (path === '/api/business/meta-status' && request.method === 'GET') {
+      return json({
+        appSecretConfigured: Boolean(ctx.env?.META_APP_SECRET),
+        verifyTokenConfigured: Boolean(ctx.env?.META_VERIFY_TOKEN),
+        aiDraftsAvailable: Boolean(ctx.generateText),
+      });
+    }
+    if (path === '/api/inbox' && request.method === 'GET') {
+      return json({ messages: await listInbox(pool, Number(url.searchParams.get('limit')) || 100) });
+    }
+    const inboxMatch = path.match(/^\/api\/inbox\/(\d+)\/(dismiss|redraft|reply)$/);
+    if (inboxMatch && request.method === 'POST') {
+      const item = await getInboxItem(pool, Number(inboxMatch[1]));
+      if (!item) return json({ error: 'Message not found' }, 404);
+      if (inboxMatch[2] === 'dismiss') {
+        const dismissed = await dismissInbox(pool, item.id);
+        return dismissed ? json({ message: dismissed }) : json({ error: 'Message already handled' }, 409);
+      }
+      if (inboxMatch[2] === 'redraft') {
+        if (!ctx.generateText) return json({ error: 'AI drafting is not available' }, 503);
+        if (await emergencyStopped(ctx)) return json({ error: 'Emergency Stop is active' }, 423);
+        try {
+          const draft = await draftReply(pool, item, await getSettings(pool), ctx.generateText);
+          return draft ? json({ draft }, 201) : json({ error: 'The AI returned an empty reply' }, 502);
+        } catch (error) {
+          return json({ error: `AI drafting failed: ${String((error as Error)?.message || error).slice(0, 200)}` }, 502);
+        }
+      }
+      const body = await readBody(request);
+      if (!body.ok) return json({ error: body.error }, body.status);
+      const draft = await queueManualReply(pool, item, String((body.value as any)?.text ?? ''));
+      if (!draft) return json({ error: 'Reply text is required' }, 400);
+      await logActivity(pool, actor, 'Reply drafted', { inboxId: item.id });
+      return json({ draft }, 201);
     }
 
     if (path === '/api/orders' && request.method === 'GET') {
@@ -157,6 +211,8 @@ export async function handleBusinessRoutes(request: Request, url: URL, ctx: Busi
 /** Public, secret-protected webhooks (POS or QR menu pushing orders). Returns null when not a hook path. */
 export async function handleBusinessHooks(request: Request, url: URL, ctx: BusinessContext): Promise<Response | null> {
   const path = url.pathname;
+  if (path === '/api/hooks/meta') return handleMetaHook(request, ctx);
+  if (path === '/api/hooks/missed-call') return handleMissedCall(request, ctx);
   if (path !== '/api/hooks/orders' && path !== '/api/hooks/orders/status') return null;
   const { json, pool } = ctx;
   if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
@@ -201,6 +257,84 @@ export async function handleBusinessHooks(request: Request, url: URL, ctx: Busin
     return json({ orderId: change.order.id, status: change.order.status });
   } catch (error) {
     console.error('PALASH_BUSINESS_HOOK_ERROR', error);
+    return json({ error: 'Business module error' }, 500);
+  }
+}
+
+/** Facebook Messenger / WhatsApp Cloud API webhook: verification handshake and inbound messages. */
+async function handleMetaHook(request: Request, ctx: BusinessContext): Promise<Response> {
+  const { json, pool } = ctx;
+  const appSecret = ctx.env?.META_APP_SECRET ?? '';
+  const verifyToken = ctx.env?.META_VERIFY_TOKEN ?? '';
+
+  if (request.method === 'GET') {
+    const params = new URL(request.url).searchParams;
+    if (verifyToken && params.get('hub.mode') === 'subscribe' && params.get('hub.verify_token') === verifyToken) {
+      return new Response(params.get('hub.challenge') ?? '', { status: 200, headers: { 'content-type': 'text/plain' } });
+    }
+    return json({ error: 'Verification failed' }, 403);
+  }
+  if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+  if (!appSecret) return json({ error: 'META_APP_SECRET is not configured' }, 503);
+
+  try {
+    const raw = await request.text();
+    if (raw.length > 512 * 1024) return json({ error: 'Request body is too large' }, 413);
+    if (!verifyMetaSignature(raw, request.headers.get('x-hub-signature-256'), appSecret)) return json({ error: 'Invalid signature' }, 401);
+    let payload: unknown;
+    try {
+      payload = JSON.parse(raw);
+    } catch {
+      return json({ error: 'Body must be valid JSON' }, 400);
+    }
+    await ensureSchema(pool);
+    await ensureInboxSchema(pool);
+    const settings = await getSettings(pool);
+    const stopped = await emergencyStopped(ctx);
+    let stored = 0;
+    let drafted = 0;
+    for (const message of parseMetaPayload(payload)) {
+      const item = await storeInbound(pool, message);
+      if (!item) continue;
+      stored += 1;
+      if (stopped || !ctx.generateText) continue;
+      try {
+        const draft = await draftReply(pool, item, settings, ctx.generateText);
+        if (draft) {
+          drafted += 1;
+          await autoDeliver([draft], settings.messaging.mode, ctx);
+        }
+      } catch (error) {
+        console.error('PALASH_REPLY_DRAFT_ERROR', String((error as Error)?.message || error).slice(0, 200));
+      }
+    }
+    if (stored) await logActivity(pool, 'meta-webhook', 'Customer messages received', { stored, drafted });
+    // Always 200 once the signature is valid so Meta does not retry-storm on a slow AI call.
+    return json({ received: stored, drafted });
+  } catch (error) {
+    console.error('PALASH_META_HOOK_ERROR', error);
+    return json({ error: 'Business module error' }, 500);
+  }
+}
+
+/** Phone automation (e.g. MacroDroid) calls this when the owner misses a call. */
+async function handleMissedCall(request: Request, ctx: BusinessContext): Promise<Response> {
+  const { json, pool } = ctx;
+  if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+  try {
+    await ensureSchema(pool);
+    if (!(await verifyIngestSecret(pool, request.headers.get('x-webhook-secret')))) return json({ error: 'Invalid webhook secret' }, 401);
+    const body = await readBody(request);
+    if (!body.ok) return json({ error: body.error }, body.status);
+    const input = (body.value ?? {}) as Record<string, unknown>;
+    const settings = await getSettings(pool);
+    const result = await queueBusyMessage(pool, String(input.phone ?? ''), String(input.name ?? '').slice(0, 80), settings);
+    if (!result.queued) return json({ queued: false, reason: result.reason }, result.reason === 'invalid phone number' ? 400 : 200);
+    const [delivered] = (await emergencyStopped(ctx)) ? [result.queued] : await autoDeliver([result.queued], settings.messaging.mode, ctx);
+    await logActivity(pool, 'missed-call-webhook', 'Busy message prepared', { messageId: delivered.id, status: delivered.status });
+    return json({ queued: true, messageId: delivered.id, status: delivered.status }, 201);
+  } catch (error) {
+    console.error('PALASH_MISSED_CALL_ERROR', error);
     return json({ error: 'Business module error' }, 500);
   }
 }
