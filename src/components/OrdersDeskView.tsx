@@ -54,7 +54,26 @@ interface OrdersDeskViewProps {
   emergencyStop: boolean;
 }
 
-type Tab = 'orders' | 'inbox' | 'messages' | 'rules';
+type Tab = 'orders' | 'inbox' | 'schedule' | 'messages' | 'rules';
+
+interface ScheduleRecord {
+  id: number;
+  kind: 'message' | 'reminder';
+  runAt: string;
+  channel: 'whatsapp' | 'facebook' | null;
+  recipient: string | null;
+  body: string;
+  status: 'pending' | 'running' | 'done' | 'failed' | 'cancelled';
+  result: string | null;
+}
+
+interface ScheduleProposal {
+  kind: 'message' | 'reminder';
+  runAt: string;
+  channel: 'whatsapp' | 'facebook' | null;
+  recipient: string | null;
+  body: string;
+}
 
 interface InboxRecord {
   id: number;
@@ -121,6 +140,9 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [messages, setMessages] = useState<OutboxRecord[]>([]);
   const [inbox, setInbox] = useState<InboxRecord[]>([]);
+  const [schedules, setSchedules] = useState<ScheduleRecord[]>([]);
+  const [scheduleText, setScheduleText] = useState('');
+  const [proposal, setProposal] = useState<ScheduleProposal | null>(null);
   const [meta, setMeta] = useState<MetaStatus | null>(null);
   const [replyText, setReplyText] = useState<Record<number, string>>({});
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -150,13 +172,15 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
     async (quiet = false) => {
       if (!quiet) setLoading(true);
       try {
-        const [o, m, s, i, ms] = await Promise.all([
+        const [o, m, s, i, ms, sc] = await Promise.all([
           request('/api/orders?limit=100'),
           request('/api/outbox?limit=100'),
           request('/api/business/settings'),
           request('/api/inbox?limit=100'),
           request('/api/business/meta-status'),
+          request('/api/schedules'),
         ]);
+        if (sc.ok) setSchedules(sc.data.schedules || []);
         if (i.ok) setInbox(i.data.messages || []);
         if (ms.ok) setMeta(ms.data);
         if (o.ok) setOrders(o.data.orders || []);
@@ -240,6 +264,34 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
       } else {
         setNotice({ kind: 'error', text: r.data.error || 'Action failed.' });
       }
+      await load(true);
+    });
+
+  const parseSchedule = () =>
+    run('schedule-parse', async () => {
+      const r = await request('/api/schedules/parse', { method: 'POST', body: JSON.stringify({ text: scheduleText }) });
+      if (r.ok) setProposal(r.data.proposal);
+      else setNotice({ kind: 'error', text: r.data.error || 'Could not understand that.' });
+    });
+
+  const confirmSchedule = () =>
+    run('schedule-save', async () => {
+      if (!proposal) return;
+      const r = await request('/api/schedules', { method: 'POST', body: JSON.stringify(proposal) });
+      if (r.ok) {
+        setProposal(null);
+        setScheduleText('');
+        setNotice({ kind: 'info', text: 'Scheduled.' });
+        await load(true);
+      } else {
+        setNotice({ kind: 'error', text: r.data.error || 'Could not schedule.' });
+      }
+    });
+
+  const cancelSchedule = (id: number) =>
+    run(`schedule-${id}`, async () => {
+      const r = await request(`/api/schedules/${id}/cancel`, { method: 'POST' });
+      if (!r.ok) setNotice({ kind: 'error', text: r.data.error || 'Could not cancel.' });
       await load(true);
     });
 
@@ -331,6 +383,7 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
         <div className="flex flex-wrap gap-2">
           {tabButton('orders', 'Orders', newCount)}
           {tabButton('inbox', 'Inbox', inboxCount)}
+          {tabButton('schedule', 'Schedule')}
           {tabButton('messages', 'Customer messages', draftCount)}
           {tabButton('rules', 'Rules & connection')}
         </div>
@@ -487,6 +540,51 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
         </section>
       )}
 
+      {tab === 'schedule' && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Scheduled commands</h2>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Say it in your own words, for example “remind me at 5pm to call the supplier” or “at 2pm tell 966500000000 the order is ready”. You confirm before anything is saved.
+          </p>
+          <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+            <input className={inputClass} placeholder="What should happen, and when?" aria-label="Scheduled command" value={scheduleText} onChange={(e) => { setScheduleText(e.target.value); setProposal(null); }} />
+            <button type="button" disabled={busy === 'schedule-parse' || !scheduleText.trim() || !meta?.aiDraftsAvailable} onClick={parseSchedule} className={btnPrimary}>Understand</button>
+          </div>
+          {proposal && (
+            <div className="mt-3 rounded-lg border border-teal-200 bg-teal-50 p-3 text-sm text-slate-900 dark:border-teal-900/50 dark:bg-teal-950/30 dark:text-slate-100">
+              <p className="font-semibold">{proposal.kind === 'message' ? `Send ${proposal.channel} message to ${proposal.recipient}` : 'Reminder'}</p>
+              <p className="mt-1">“{proposal.body}”</p>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">At {new Date(proposal.runAt).toLocaleString()}</p>
+              <div className="mt-3 flex gap-2">
+                <button type="button" disabled={busy === 'schedule-save'} onClick={confirmSchedule} className={btnPrimary}>Confirm</button>
+                <button type="button" onClick={() => setProposal(null)} className={btnGhost}>Change</button>
+              </div>
+            </div>
+          )}
+          {schedules.length === 0 ? (
+            <p className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">Nothing scheduled.</p>
+          ) : (
+            <ul className="mt-4 space-y-3">
+              {schedules.map((item) => (
+                <li key={item.id} className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      {new Date(item.runAt).toLocaleString()} · {item.kind === 'message' ? `${item.channel} → ${item.recipient}` : 'Reminder'}
+                    </p>
+                    <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${item.status === 'done' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300' : item.status === 'failed' ? 'bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300'}`}>{item.status}</span>
+                  </div>
+                  <p className="mt-2 text-sm text-slate-800 dark:text-slate-100">{item.body}</p>
+                  {item.result && <p className="mt-1 text-xs text-slate-500">{item.result}</p>}
+                  {item.status === 'pending' && (
+                    <button type="button" disabled={busy === `schedule-${item.id}`} onClick={() => cancelSchedule(item.id)} className={`${btnGhost} mt-3`}>Cancel</button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
       {tab === 'messages' && (
         <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
           <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Customer messages</h2>
@@ -623,6 +721,9 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
             </p>
             <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
               Facebook and WhatsApp messages: in your Meta app, set the callback URL to <code className="font-mono">{window.location.origin}/api/hooks/meta</code>, use your own verify token, and put the same token and your app secret in the backend as META_VERIFY_TOKEN and META_APP_SECRET.
+            </p>
+            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+              Timed commands: add this same secret to GitHub (repository Settings, Secrets and variables, Actions) as <code className="font-mono">PALASH_WEBHOOK_SECRET</code>. The scheduler then runs every 5 minutes, and also whenever you open this screen.
             </p>
             <button type="button" disabled={busy === 'secret'} onClick={rotateSecret} className={`${btnPrimary} mt-4`}>
               <KeyRound className="h-3.5 w-3.5" aria-hidden="true" /> {ingest?.configured ? 'Create a new secret' : 'Create secret'}

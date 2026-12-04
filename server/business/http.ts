@@ -29,6 +29,15 @@ import {
   verifyMetaSignature,
 } from './inbox.ts';
 import type { GenerateText } from './inbox.ts';
+import {
+  cancelSchedule,
+  createSchedule,
+  ensureScheduleSchema,
+  listSchedules,
+  parseScheduleInput,
+  proposeSchedule,
+  runDueSchedules,
+} from './schedule.ts';
 import type { DeliveryDeps, OutboxRecord, Queryable } from './service.ts';
 
 export interface BusinessContext {
@@ -86,7 +95,7 @@ const idFrom = (value: string) => {
 /** Owner-authenticated routes. Returns null when the path is not a business route. */
 export async function handleBusinessRoutes(request: Request, url: URL, ctx: BusinessContext): Promise<Response | null> {
   const path = url.pathname;
-  const isBusinessPath = path.startsWith('/api/business/') || path === '/api/orders' || path.startsWith('/api/orders/') || path.startsWith('/api/outbox') || path.startsWith('/api/inbox');
+  const isBusinessPath = path.startsWith('/api/business/') || path === '/api/orders' || path.startsWith('/api/orders/') || path.startsWith('/api/outbox') || path.startsWith('/api/inbox') || path.startsWith('/api/schedules');
   if (!isBusinessPath) return null;
   const { json, pool } = ctx;
 
@@ -94,6 +103,7 @@ export async function handleBusinessRoutes(request: Request, url: URL, ctx: Busi
     if (ctx.identity && ctx.identity.role && ctx.identity.role !== 'owner') return json({ error: 'Owner access required' }, 403);
     await ensureSchema(pool);
     await ensureInboxSchema(pool);
+    await ensureScheduleSchema(pool);
     const actor = ctx.identity?.email ?? 'owner';
     const now = (ctx.now ?? (() => new Date()))();
 
@@ -120,6 +130,40 @@ export async function handleBusinessRoutes(request: Request, url: URL, ctx: Busi
         aiDraftsAvailable: Boolean(ctx.generateText),
       });
     }
+    if (path === '/api/schedules' && request.method === 'GET') {
+      // Opening the app also runs anything overdue, so schedules do not depend only on the cron job.
+      const summary = await runDueSchedules(pool, { getIntegrationConfig: ctx.getIntegrationConfig, fetchImpl: ctx.fetchImpl }, { emergencyStop: await emergencyStopped(ctx) });
+      return json({ schedules: await listSchedules(pool), ranNow: summary });
+    }
+    if (path === '/api/schedules' && request.method === 'POST') {
+      const body = await readBody(request);
+      if (!body.ok) return json({ error: body.error }, body.status);
+      const checked = parseScheduleInput(body.value, now);
+      if (!checked.ok) return json({ error: checked.error }, 400);
+      const schedule = await createSchedule(pool, checked.value);
+      await logActivity(pool, actor, 'Scheduled command created', { scheduleId: schedule.id, kind: schedule.kind, runAt: schedule.runAt });
+      return json({ schedule }, 201);
+    }
+    if (path === '/api/schedules/parse' && request.method === 'POST') {
+      if (!ctx.generateText) return json({ error: 'AI is not available' }, 503);
+      const body = await readBody(request);
+      if (!body.ok) return json({ error: body.error }, body.status);
+      const text = String((body.value as any)?.text ?? '').trim();
+      if (!text) return json({ error: 'Write what to schedule' }, 400);
+      try {
+        const settings = await getSettings(pool);
+        const result = await proposeSchedule(text, now, settings.orders.openHours.utcOffsetMinutes, ctx.generateText);
+        return result.ok ? json({ proposal: result.proposal }) : json({ error: result.error }, 422);
+      } catch (error) {
+        return json({ error: `AI failed: ${String((error as Error)?.message || error).slice(0, 200)}` }, 502);
+      }
+    }
+    const scheduleCancel = path.match(/^\/api\/schedules\/(\d+)\/cancel$/);
+    if (scheduleCancel && request.method === 'POST') {
+      const cancelled = await cancelSchedule(pool, Number(scheduleCancel[1]));
+      return cancelled ? json({ schedule: cancelled }) : json({ error: 'Schedule not found or already started' }, 404);
+    }
+
     if (path === '/api/inbox' && request.method === 'GET') {
       return json({ messages: await listInbox(pool, Number(url.searchParams.get('limit')) || 100) });
     }
@@ -213,6 +257,7 @@ export async function handleBusinessHooks(request: Request, url: URL, ctx: Busin
   const path = url.pathname;
   if (path === '/api/hooks/meta') return handleMetaHook(request, ctx);
   if (path === '/api/hooks/missed-call') return handleMissedCall(request, ctx);
+  if (path === '/api/hooks/scheduler/run') return handleSchedulerRun(request, ctx);
   if (path !== '/api/hooks/orders' && path !== '/api/hooks/orders/status') return null;
   const { json, pool } = ctx;
   if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
@@ -335,6 +380,23 @@ async function handleMissedCall(request: Request, ctx: BusinessContext): Promise
     return json({ queued: true, messageId: delivered.id, status: delivered.status }, 201);
   } catch (error) {
     console.error('PALASH_MISSED_CALL_ERROR', error);
+    return json({ error: 'Business module error' }, 500);
+  }
+}
+
+/** Called by the cron job (GitHub Actions) every few minutes with the webhook secret. */
+async function handleSchedulerRun(request: Request, ctx: BusinessContext): Promise<Response> {
+  const { json, pool } = ctx;
+  if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+  try {
+    await ensureSchema(pool);
+    if (!(await verifyIngestSecret(pool, request.headers.get('x-webhook-secret')))) return json({ error: 'Invalid webhook secret' }, 401);
+    await ensureScheduleSchema(pool);
+    const summary = await runDueSchedules(pool, { getIntegrationConfig: ctx.getIntegrationConfig, fetchImpl: ctx.fetchImpl }, { emergencyStop: await emergencyStopped(ctx) });
+    if (summary.ran) await logActivity(pool, 'scheduler', 'Scheduled commands ran', { ...summary });
+    return json(summary);
+  } catch (error) {
+    console.error('PALASH_SCHEDULER_ERROR', error);
     return json({ error: 'Business module error' }, 500);
   }
 }
