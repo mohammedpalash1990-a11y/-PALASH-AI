@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   BookOpen,
@@ -19,18 +19,18 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
-import { AgentsChatView } from './components/AgentsChatView';
-import { ApprovalsSecurityView } from './components/ApprovalsSecurityView';
+const AgentsChatView = lazy(() => import('./components/AgentsChatView').then((m) => ({ default: m.AgentsChatView })));
+const ApprovalsSecurityView = lazy(() => import('./components/ApprovalsSecurityView').then((m) => ({ default: m.ApprovalsSecurityView })));
 import { AuthGate } from './components/AuthGate';
 import { BrandMark } from './components/BrandMark';
-import { BusinessFinanceView } from './components/BusinessFinanceView';
-import { DatabaseConsoleView } from './components/DatabaseConsoleView';
-import { EngineeringGitHubView } from './components/EngineeringGitHubView';
-import { MonitoringAuditView } from './components/MonitoringAuditView';
+const BusinessFinanceView = lazy(() => import('./components/BusinessFinanceView').then((m) => ({ default: m.BusinessFinanceView })));
+const DatabaseConsoleView = lazy(() => import('./components/DatabaseConsoleView').then((m) => ({ default: m.DatabaseConsoleView })));
+const EngineeringGitHubView = lazy(() => import('./components/EngineeringGitHubView').then((m) => ({ default: m.EngineeringGitHubView })));
+const MonitoringAuditView = lazy(() => import('./components/MonitoringAuditView').then((m) => ({ default: m.MonitoringAuditView })));
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { OrdersDeskView } from './components/OrdersDeskView';
+const OrdersDeskView = lazy(() => import('./components/OrdersDeskView').then((m) => ({ default: m.OrdersDeskView })));
 import { OverviewView } from './components/OverviewView';
-import { ProjectsCenterView } from './components/ProjectsCenterView';
+const ProjectsCenterView = lazy(() => import('./components/ProjectsCenterView').then((m) => ({ default: m.ProjectsCenterView })));
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { VoiceCommandController } from './components/VoiceCommandController';
 import type {
@@ -670,7 +670,7 @@ export default function App() {
               Loading PALASH AI workspace...
             </div>
           ) : (
-            <>
+            <Suspense fallback={<div className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">Loading...</div>}>
               {section === 'overview' && (
                 <OverviewView
                   overview={overview}
@@ -757,7 +757,7 @@ export default function App() {
                   onRefreshAll={() => refreshWorkspace(token)}
                 />
               )}
-            </>
+            </Suspense>
           )}
         </main>
       </div>

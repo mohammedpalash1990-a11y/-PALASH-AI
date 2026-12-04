@@ -195,17 +195,23 @@ jobs:
             if(!key) throw new Error("GEMINI_API_KEY is not configured");
             // Chat must remain available through alternate models when the primary provider is rate-limited or unavailable.
             const primary=process.env.GEMINI_MODEL || "gemini-3.8-flash";
+            // Speed: remember the model that last worked (module cache) and try it first, so a dead model name is only paid for once per warm instance.
+            globalThis.__palashGoodModel ||= null;
             // Prefer currently documented stable Flash models; a stale configured model must never delay the first reply.
-            const models=[...new Set(["gemini-3.8-flash","gemini-3.5-flash-lite","gemini-3.6-flash","gemini-3.1-flash-lite",primary])];
+            const models=[...new Set([globalThis.__palashGoodModel,primary,"gemini-3.8-flash","gemini-3.5-flash-lite","gemini-3.6-flash","gemini-3.1-flash-lite"].filter(Boolean))];
             let lastError="No AI response returned";
             for(const model of models){
               try{
-                const response=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent(model)+":generateContent?key="+encodeURIComponent(key),{
+                const call=(fast)=>fetch("https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent(model)+":generateContent?key="+encodeURIComponent(key),{
                   method:"POST",
                   headers:{"content-type":"application/json"},
-                  body:JSON.stringify({contents:[{role:"user",parts:[{text:prompt}]}]}),
+                  // Chat replies do not need deep reasoning; disabling it is the biggest latency win on Flash models.
+                  body:JSON.stringify({contents:[{role:"user",parts:[{text:prompt}]}],...(fast?{generationConfig:{thinkingConfig:{thinkingBudget:0}}}:{})}),
                   signal:AbortSignal.timeout(15000)
                 });
+                let response=await call(true);
+                // If this model rejects the thinking setting, retry the same model once without it.
+                if(response.status===400) response=await call(false);
                 const data=await response.json().catch(()=>({}));
                 if(!response.ok){
                   lastError=data.error?.message||("Gemini request failed: "+response.status);
@@ -213,7 +219,7 @@ jobs:
                   continue;
                 }
                 const output=data.candidates?.[0]?.content?.parts?.map(x=>x.text||"").join("").trim();
-                if(output) return output;
+                if(output){ globalThis.__palashGoodModel=model; return output; }
                 lastError="Gemini returned no text"+(data.candidates?.[0]?.finishReason?" ("+data.candidates[0].finishReason+")":"");
               }catch(error){
                 lastError=error?.name==="TimeoutError"?"Gemini request timed out after 15 seconds":String(error?.message||error);

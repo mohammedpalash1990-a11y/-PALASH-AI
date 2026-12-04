@@ -123,6 +123,32 @@ export async function handleBusinessRoutes(request: Request, url: URL, ctx: Busi
       return json({ secret, note: 'Copy this secret now. It cannot be shown again.' }, 201);
     }
 
+    if (path === '/api/business/desk' && request.method === 'GET') {
+      // One round trip for the whole Orders screen: all reads run in parallel on one warm connection pool.
+      const stopped = await emergencyStopped(ctx);
+      await runDueSchedules(pool, { getIntegrationConfig: ctx.getIntegrationConfig, fetchImpl: ctx.fetchImpl }, { emergencyStop: stopped });
+      const [orders, messages, settings, ingest, inbox, schedules] = await Promise.all([
+        listOrders(pool, undefined, 100),
+        listOutbox(pool, undefined, 100),
+        getSettings(pool),
+        ingestSecretStatus(pool),
+        listInbox(pool, 100),
+        listSchedules(pool, 100),
+      ]);
+      return json({
+        orders,
+        messages,
+        settings,
+        ingest,
+        inbox,
+        schedules,
+        meta: {
+          appSecretConfigured: Boolean(ctx.env?.META_APP_SECRET),
+          verifyTokenConfigured: Boolean(ctx.env?.META_VERIFY_TOKEN),
+          aiDraftsAvailable: Boolean(ctx.generateText),
+        },
+      });
+    }
     if (path === '/api/business/meta-status' && request.method === 'GET') {
       return json({
         appSecretConfigured: Boolean(ctx.env?.META_APP_SECRET),

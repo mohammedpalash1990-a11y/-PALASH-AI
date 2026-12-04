@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, KeyRound, RefreshCw, Send, X } from 'lucide-react';
 
 type OrderStatus = 'new' | 'accepted' | 'preparing' | 'ready' | 'completed' | 'cancelled';
@@ -136,6 +136,7 @@ const btnGhost =
   'inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800';
 
 export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergencyStop }) => {
+  const settingsLoaded = useRef(false);
   const [tab, setTab] = useState<Tab>('orders');
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [messages, setMessages] = useState<OutboxRecord[]>([]);
@@ -172,25 +173,23 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
     async (quiet = false) => {
       if (!quiet) setLoading(true);
       try {
-        const [o, m, s, i, ms, sc] = await Promise.all([
-          request('/api/orders?limit=100'),
-          request('/api/outbox?limit=100'),
-          request('/api/business/settings'),
-          request('/api/inbox?limit=100'),
-          request('/api/business/meta-status'),
-          request('/api/schedules'),
-        ]);
-        if (sc.ok) setSchedules(sc.data.schedules || []);
-        if (i.ok) setInbox(i.data.messages || []);
-        if (ms.ok) setMeta(ms.data);
-        if (o.ok) setOrders(o.data.orders || []);
-        if (m.ok) setMessages(m.data.messages || []);
-        if (s.ok) {
-          setSettings(s.data.settings);
-          setIngest(s.data.ingest);
-          setBlockedText((s.data.settings.orders.blockedItems || []).join(', '));
+        const d = await request('/api/business/desk');
+        if (d.ok) {
+          setOrders(d.data.orders || []);
+          setMessages(d.data.messages || []);
+          setInbox(d.data.inbox || []);
+          setSchedules(d.data.schedules || []);
+          setMeta(d.data.meta || null);
+          setIngest(d.data.ingest);
+          // Background refreshes must not overwrite rules the owner is still editing.
+          if (!quiet || !settingsLoaded.current) {
+            settingsLoaded.current = true;
+            setSettings(d.data.settings);
+            setBlockedText((d.data.settings.orders.blockedItems || []).join(', '));
+          }
+        } else if (!quiet) {
+          setNotice({ kind: 'error', text: d.data.error || 'Could not load orders.' });
         }
-        if (!o.ok && !quiet) setNotice({ kind: 'error', text: o.data.error || 'Could not load orders.' });
       } finally {
         if (!quiet) setLoading(false);
       }

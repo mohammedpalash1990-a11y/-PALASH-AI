@@ -101,3 +101,18 @@ test('natural-language parsing validates the AI output and never trusts it blind
   const { call: noAi } = await setup(false);
   assert.equal((await noAi(handleBusinessRoutes, 'POST', '/api/schedules/parse', { text: 'x' })).status, 503);
 });
+
+test('desk endpoint returns the whole Orders screen in one response', async () => {
+  const { call } = await setup();
+  await call(handleBusinessRoutes, 'POST', '/api/orders', { externalId: 'd1', customer: { name: 'A', contact: '', channel: 'none' }, items: [{ name: 'Tea', quantity: 1, price: 5 }] });
+  await call(handleBusinessRoutes, 'POST', '/api/schedules', { kind: 'reminder', runAt: inMinutes(10), body: 'r' });
+  const desk = await call(handleBusinessRoutes, 'GET', '/api/business/desk');
+  assert.equal(desk.status, 200);
+  assert.deepEqual(
+    [desk.body.orders.length, desk.body.schedules.length, desk.body.inbox.length, desk.body.messages.length],
+    [1, 1, 0, 0],
+  );
+  assert.equal(desk.body.settings.messaging.mode, 'draft');
+  assert.equal(desk.body.meta.aiDraftsAvailable, true);
+  assert.equal(desk.body.ingest.configured, false);
+});
