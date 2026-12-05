@@ -441,7 +441,7 @@ jobs:
           DATABASE_URL: ${{ steps.neon-db.outputs.database_url }}
         run: |
           test -n "$GEMINI_API_KEY" || (echo "GEMINI_API_KEY secret is missing" && exit 1)
-          ENV_JSON="$(jq -n --arg gemini "$GEMINI_API_KEY" --arg model "gemini-3.8-flash" --arg openai "${{ secrets.OPENAI_API_KEY }}" --arg openai_model "gpt-4.1-mini" --arg app "https://palash-ai.pages.dev" --arg db "$DATABASE_URL" '{GEMINI_API_KEY:$gemini,GEMINI_MODEL:$model,OPENAI_API_KEY:$openai,OPENAI_MODEL:$openai_model,APP_URL:$app,DATABASE_URL:$db}')"
+          ENV_JSON="$(jq -n --arg gemini "$GEMINI_API_KEY" --arg model "gemini-3.7-flash" --arg meta_secret "${{ secrets.META_APP_SECRET }}" --arg meta_token "${{ secrets.META_VERIFY_TOKEN }}" --arg openai "${{ secrets.OPENAI_API_KEY }}" --arg openai_model "gpt-4.1-mini" --arg app "https://palash-ai.pages.dev" --arg db "$DATABASE_URL" '{GEMINI_API_KEY:$gemini,GEMINI_MODEL:$model,META_APP_SECRET:$meta_secret,META_VERIFY_TOKEN:$meta_token,OPENAI_API_KEY:$openai,OPENAI_MODEL:$openai_model,APP_URL:$app,DATABASE_URL:$db}')"
           curl --fail-with-body --silent --show-error -X POST \
             "https://console.neon.tech/api/v2/projects/restless-paper-54015099/branches/br-spring-meadow-bhyg1vo9/functions/palashai/deployments" \
             -H "Authorization: Bearer $NEON_API_KEY" \

@@ -30,3 +30,6 @@ Open **Orders & Customers** in the app. Everything below is owner-only.
 - **Thank-you message:** after an order is completed, a message is scheduled (default 60 minutes later) and sent by the scheduler.
 - **Daily summary:** once per local day after the chosen time, orders, sales, cancellations and waiting items are sent to your own WhatsApp number (it needs you to have messaged the business number within 24 hours).
 - Both run from the scheduler (every 5 minutes, and whenever the Orders screen is opened) and stop during Emergency Stop.
+
+## Settings that live in GitHub, not in Neon
+The Neon function's environment is rewritten by every deploy (`build-neon-function.yml`), so set values there as GitHub Actions secrets: `META_APP_SECRET`, `META_VERIFY_TOKEN` (optional, for Facebook/WhatsApp), `PALASH_WEBHOOK_SECRET` (for the scheduler). The AI model is fixed in that workflow (`gemini-3.7-flash`).
