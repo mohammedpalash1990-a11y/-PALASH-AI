@@ -29,7 +29,7 @@ const EngineeringGitHubView = lazy(() => import('./components/EngineeringGitHubV
 const MonitoringAuditView = lazy(() => import('./components/MonitoringAuditView').then((m) => ({ default: m.MonitoringAuditView })));
 import { OfflineIndicator } from './components/OfflineIndicator';
 const OrdersDeskView = lazy(() => import('./components/OrdersDeskView').then((m) => ({ default: m.OrdersDeskView })));
-import { OverviewView } from './components/OverviewView';
+import { HomeView } from './components/HomeView';
 const ProjectsCenterView = lazy(() => import('./components/ProjectsCenterView').then((m) => ({ default: m.ProjectsCenterView })));
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { VoiceCommandController } from './components/VoiceCommandController';
@@ -674,15 +674,7 @@ export default function App() {
           ) : (
             <Suspense fallback={<div className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">Loading...</div>}>
               {section === 'overview' && (
-                <OverviewView
-                  overview={overview}
-                  agents={agents}
-                  onNavigate={setSection}
-                  onPlanMission={handlePlanMission}
-                  onDecideApproval={handleDecideApproval}
-                  onExecuteTask={handleExecuteTask}
-                  busyAction={busyAction}
-                />
+                <HomeView token={token} pendingApprovals={overview.pendingApprovalsCount} onNavigate={navigateToSection} />
               )}
 
               {section === 'orders' && (
