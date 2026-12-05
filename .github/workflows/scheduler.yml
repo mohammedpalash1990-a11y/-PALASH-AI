@@ -21,6 +21,8 @@ jobs:
       PALASH_WEBHOOK_SECRET: ${{ secrets.PALASH_WEBHOOK_SECRET }}
       PALASH_URL: ${{ vars.PALASH_URL || 'https://palash-ai.pages.dev' }}
     steps:
+      - name: Keep the backend warm
+        run: curl -sS -o /dev/null --max-time 30 "$PALASH_URL/api/health" || true
       - name: Run due commands
         run: |
           if [ -z "$PALASH_WEBHOOK_SECRET" ]; then

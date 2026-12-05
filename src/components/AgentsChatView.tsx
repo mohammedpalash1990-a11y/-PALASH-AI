@@ -161,6 +161,58 @@ export const AgentsChatView: React.FC<AgentsChatViewProps> = ({
     }
   };
 
+  const looksLikeCommand = (text: string) =>
+    /\b(task|create|deploy|publish|post|schedule|stop|resume|emergency|integration|connected|approve|approval|branch|migrate|migration|delete|send|run|execute|pull request)\b|বানাও|তৈরি|পাবলিশ|পোস্ট|বন্ধ|চালু|ডিপ্লয়|পাঠাও|ডিলিট|শিডিউল|অনুমোদন/i.test(text);
+
+  /** Streams a plain chat reply into a new assistant bubble. */
+  const streamChat = async (
+    headers: Record<string, string>,
+    payload: Record<string, unknown>,
+    agentName: string,
+  ): Promise<'done' | 'unavailable' | 'failed-after-start'> => {
+    let started = false;
+    const id = `m-${Date.now()}-ai`;
+    try {
+      const response = await fetch('/api/chat/stream', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(60000),
+      });
+      if (!response.ok || !response.body) return 'unavailable';
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let text = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          if (!line.startsWith('data:')) continue;
+          const raw = line.slice(5).trim();
+          if (!raw || raw === '[DONE]') continue;
+          const chunk = JSON.parse(raw) as { t?: string; error?: string };
+          if (chunk.error) throw new Error(chunk.error);
+          if (!chunk.t) continue;
+          text += chunk.t;
+          const snapshot = text;
+          if (!started) {
+            started = true;
+            setMessages((prev) => [...prev, { id, role: 'assistant', agentName, content: snapshot, timestamp: new Date().toISOString() }]);
+          } else {
+            setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, content: snapshot } : m)));
+          }
+        }
+      }
+      return started ? 'done' : 'unavailable';
+    } catch {
+      return started ? 'failed-after-start' : 'unavailable';
+    }
+  };
+
   const sendChat = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = chatInput.trim();
@@ -188,6 +240,22 @@ export const AgentsChatView: React.FC<AgentsChatViewProps> = ({
       projectId: selectedProjectId,
       history: nextHistory.map((m) => ({ role: m.role, content: m.content })),
     };
+
+    // Plain conversation streams word by word. Anything that looks like an instruction still goes through the command router.
+    if (!looksLikeCommand(trimmed)) {
+      const agentName = agents.find((agent) => agent.id === selectedAgentId)?.name || 'PALASH AI';
+      const streamed = await streamChat(headers, { ...payload, agentName }, agentName);
+      if (streamed === 'done') {
+        setChatBusy(false);
+        return;
+      }
+      if (streamed === 'failed-after-start') {
+        setChatBusy(false);
+        setChatError('The reply was cut off. Send the message again to retry.');
+        return;
+      }
+      // 'unavailable' falls through to the classic path below.
+    }
 
     try {
       let response: Response;
