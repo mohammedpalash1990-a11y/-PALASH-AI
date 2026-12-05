@@ -44,6 +44,10 @@ export interface BusinessSettings {
     templates: Record<'accepted' | 'preparing' | 'ready' | 'completed' | 'cancelled' | 'needs_owner', string>;
   };
   busy: { message: string };
+  /** Optional thank-you / feedback message sent some time after an order is completed. */
+  followUp: { enabled: boolean; delayMinutes: number; message: string };
+  /** Optional end-of-day summary sent to the owner's own WhatsApp number. */
+  summary: { enabled: boolean; phone: string; time: string };
 }
 
 export const DEFAULT_SETTINGS: BusinessSettings = {
@@ -68,6 +72,8 @@ export const DEFAULT_SETTINGS: BusinessSettings = {
     },
   },
   busy: { message: 'Hello, {business} is busy right now and will get back to you as soon as possible.' },
+  followUp: { enabled: false, delayMinutes: 60, message: 'Hi {customer}, thank you for ordering from {business}. How was everything? Reply and tell us, we love feedback.' },
+  summary: { enabled: false, phone: '', time: '22:00' },
 };
 
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -90,6 +96,8 @@ export function sanitizeSettings(input: unknown, base: BusinessSettings = DEFAUL
   const hours = (orders.openHours && typeof orders.openHours === 'object' ? orders.openHours : {}) as Record<string, any>;
   const messaging = (src.messaging && typeof src.messaging === 'object' ? src.messaging : {}) as Record<string, any>;
   const templates = (messaging.templates && typeof messaging.templates === 'object' ? messaging.templates : {}) as Record<string, any>;
+  const followUp = (src.followUp && typeof src.followUp === 'object' ? src.followUp : {}) as Record<string, any>;
+  const summary = (src.summary && typeof src.summary === 'object' ? src.summary : {}) as Record<string, any>;
   const busy = (src.busy && typeof src.busy === 'object' ? src.busy : {}) as Record<string, any>;
 
   const blocked = Array.isArray(orders.blockedItems)
@@ -123,6 +131,16 @@ export function sanitizeSettings(input: unknown, base: BusinessSettings = DEFAUL
       templates: outTemplates,
     },
     busy: { message: text(busy.message, base.busy.message, 600) },
+    followUp: {
+      enabled: typeof followUp.enabled === 'boolean' ? followUp.enabled : base.followUp.enabled,
+      delayMinutes: Math.round(num(followUp.delayMinutes, base.followUp.delayMinutes, 5, 1440)),
+      message: text(followUp.message, base.followUp.message, 600),
+    },
+    summary: {
+      enabled: typeof summary.enabled === 'boolean' ? summary.enabled : base.summary.enabled,
+      phone: typeof summary.phone === 'string' ? normalizePhone(summary.phone).slice(0, 15) : base.summary.phone,
+      time: typeof summary.time === 'string' && HHMM.test(summary.time) ? summary.time : base.summary.time,
+    },
   };
 }
 

@@ -90,6 +90,17 @@ export function ensureSchema(pool: Queryable): Promise<void> {
           created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
           sent_at TIMESTAMPTZ
         )`,
+        `CREATE TABLE IF NOT EXISTS biz_schedules (
+          id BIGSERIAL PRIMARY KEY,
+          kind TEXT NOT NULL,
+          run_at TIMESTAMPTZ NOT NULL,
+          channel TEXT,
+          recipient TEXT,
+          body TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending',
+          result TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )`,
         'CREATE INDEX IF NOT EXISTS biz_orders_status_idx ON biz_orders (status, created_at DESC)',
         'CREATE INDEX IF NOT EXISTS biz_outbox_status_idx ON biz_outbox (status, created_at DESC)',
       ];
@@ -468,5 +479,27 @@ export async function changeOrderStatus(
   const order = toOrder(updated.rows[0]);
   const templateKey = target === 'new' ? null : (target as keyof BusinessSettings['messaging']['templates']);
   const message = templateKey ? await queueOrderMessage(pool, order, templateKey, settings) : null;
+  if (target === 'completed') await scheduleFollowUp(pool, order, settings);
   return { ok: true, order, messages: message ? [message] : [] };
+}
+
+/** Queues the optional thank-you message for a completed order (sent later by the scheduler). */
+async function scheduleFollowUp(pool: Queryable, order: OrderRecord, settings: BusinessSettings): Promise<void> {
+  if (!settings.followUp.enabled || order.customerChannel === 'none' || !order.customerContact) return;
+  const body = renderTemplate(settings.followUp.message, {
+    customer: order.customerName || 'there',
+    business: settings.businessName,
+    order: order.id,
+    total: order.total,
+    currency: order.currency,
+  });
+  if (!body) return;
+  try {
+    await pool.query(
+      `INSERT INTO biz_schedules(kind,run_at,channel,recipient,body) VALUES('message', now() + ($1 || ' minutes')::interval, $2, $3, $4)`,
+      [String(settings.followUp.delayMinutes), order.customerChannel, order.customerContact, body],
+    );
+  } catch {
+    // A failed follow-up must never undo the order status change.
+  }
 }

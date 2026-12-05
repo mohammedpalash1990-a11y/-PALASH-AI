@@ -25,3 +25,8 @@ Open **Orders & Customers** in the app. Everything below is owner-only.
 ## Scheduled commands
 - Type "remind me at 5pm to call the supplier" or "at 2pm tell 9665... the order is ready"; confirm the preview.
 - Add GitHub secret `PALASH_WEBHOOK_SECRET` (same secret) so `.github/workflows/scheduler.yml` runs due items every 5 minutes. Opening the Schedule tab also runs overdue items.
+
+## Automatic extras (Rules & connection)
+- **Thank-you message:** after an order is completed, a message is scheduled (default 60 minutes later) and sent by the scheduler.
+- **Daily summary:** once per local day after the chosen time, orders, sales, cancellations and waiting items are sent to your own WhatsApp number (it needs you to have messaged the business number within 24 hours).
+- Both run from the scheduler (every 5 minutes, and whenever the Orders screen is opened) and stop during Emergency Stop.

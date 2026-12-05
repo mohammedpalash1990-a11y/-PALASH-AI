@@ -37,6 +37,7 @@ import {
   listSchedules,
   parseScheduleInput,
   proposeSchedule,
+  runDailySummary,
   runDueSchedules,
 } from './schedule.ts';
 import type { DeliveryDeps, OutboxRecord, Queryable } from './service.ts';
@@ -86,6 +87,21 @@ async function autoDeliver(messages: OutboxRecord[], mode: 'draft' | 'auto', ctx
     out.push(sent ?? message);
   }
   return out;
+}
+
+/** Everything time-based: due scheduled commands plus the optional daily summary. */
+async function runBackground(ctx: BusinessContext) {
+  const stopped = await emergencyStopped(ctx);
+  const deps = { getIntegrationConfig: ctx.getIntegrationConfig, fetchImpl: ctx.fetchImpl };
+  const schedules = await runDueSchedules(ctx.pool, deps, { emergencyStop: stopped });
+  let summary: { sent: boolean; reason?: string } = { sent: false, reason: 'skipped' };
+  try {
+    const now = (ctx.now ?? (() => new Date()))();
+    summary = await runDailySummary(ctx.pool, deps, await getSettings(ctx.pool), now, { emergencyStop: stopped });
+  } catch (error) {
+    console.error('PALASH_SUMMARY_ERROR', String((error as Error)?.message || error).slice(0, 200));
+  }
+  return { ...schedules, summary };
 }
 
 const idFrom = (value: string) => {
@@ -144,8 +160,7 @@ export async function handleBusinessRoutes(request: Request, url: URL, ctx: Busi
     }
     if (path === '/api/business/desk' && request.method === 'GET') {
       // One round trip for the whole Orders screen: all reads run in parallel on one warm connection pool.
-      const stopped = await emergencyStopped(ctx);
-      await runDueSchedules(pool, { getIntegrationConfig: ctx.getIntegrationConfig, fetchImpl: ctx.fetchImpl }, { emergencyStop: stopped });
+      await runBackground(ctx);
       const [orders, messages, settings, ingest, inbox, schedules] = await Promise.all([
         listOrders(pool, undefined, 100),
         listOutbox(pool, undefined, 100),
@@ -437,8 +452,8 @@ async function handleSchedulerRun(request: Request, ctx: BusinessContext): Promi
     await ensureSchema(pool);
     if (!(await verifyIngestSecret(pool, request.headers.get('x-webhook-secret')))) return json({ error: 'Invalid webhook secret' }, 401);
     await ensureScheduleSchema(pool);
-    const summary = await runDueSchedules(pool, { getIntegrationConfig: ctx.getIntegrationConfig, fetchImpl: ctx.fetchImpl }, { emergencyStop: await emergencyStopped(ctx) });
-    if (summary.ran) await logActivity(pool, 'scheduler', 'Scheduled commands ran', { ...summary });
+    const summary = await runBackground(ctx);
+    if (summary.ran || summary.summary.sent) await logActivity(pool, 'scheduler', 'Scheduled commands ran', { ...summary });
     return json(summary);
   } catch (error) {
     console.error('PALASH_SCHEDULER_ERROR', error);

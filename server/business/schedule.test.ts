@@ -116,3 +116,40 @@ test('desk endpoint returns the whole Orders screen in one response', async () =
   assert.equal(desk.body.meta.aiDraftsAvailable, true);
   assert.equal(desk.body.ingest.configured, false);
 });
+
+test('completing an order schedules one follow-up (only when enabled) that the runner sends', async () => {
+  const { ctx, call, sent } = await setup();
+  const secret = (await call(handleBusinessRoutes, 'POST', '/api/business/ingest-secret/rotate')).body.secret;
+  const mk = async (id: string) => (await call(handleBusinessRoutes, 'POST', '/api/orders', { externalId: id, customer: { name: 'Ali', contact: '966500000000', channel: 'whatsapp' }, items: [{ name: 'Tea', quantity: 1, price: 5 }] })).body.order.id;
+  const finish = async (id: number) => { for (const st of ['accepted', 'completed']) await call(handleBusinessRoutes, 'POST', `/api/orders/${id}/status`, { status: st }); };
+  await finish(await mk('f1'));
+  assert.equal((await call(handleBusinessRoutes, 'GET', '/api/schedules')).body.schedules.length, 0, 'disabled by default');
+  await call(handleBusinessRoutes, 'PUT', '/api/business/settings', { businessName: 'Musafir', followUp: { enabled: true, delayMinutes: 30 } });
+  await finish(await mk('f2'));
+  const list = (await call(handleBusinessRoutes, 'GET', '/api/schedules')).body.schedules;
+  assert.equal(list.length, 1);
+  assert.match(list[0].body, /Ali/);
+  assert.match(list[0].body, /Musafir/);
+  await ctx.pool.query(`UPDATE biz_schedules SET run_at = now() - interval '1 minute'`);
+  await call(handleBusinessHooks, 'POST', '/api/hooks/scheduler/run', undefined, { 'x-webhook-secret': secret });
+  assert.equal(sent.filter((m) => m.to === '966500000000' && /thank you/i.test(m.text?.body ?? '')).length, 1);
+});
+
+test('daily summary is sent once per local day, after the set time, and respects stop and config', async () => {
+  const { ctx, call, sent, state } = await setup();
+  const secret = (await call(handleBusinessRoutes, 'POST', '/api/business/ingest-secret/rotate')).body.secret;
+  const h = { 'x-webhook-secret': secret };
+  const run = async () => (await call(handleBusinessHooks, 'POST', '/api/hooks/scheduler/run', undefined, h)).body.summary;
+  assert.equal((await run()).reason, 'disabled');
+  await call(handleBusinessRoutes, 'PUT', '/api/business/settings', { summary: { enabled: true, phone: '+966 55 111 2222', time: '00:00' } });
+  await call(handleBusinessRoutes, 'POST', '/api/orders', { externalId: 's1', customer: { name: 'A', contact: '', channel: 'none' }, items: [{ name: 'Tea', quantity: 2, price: 5 }] });
+  state.stop = true;
+  assert.equal((await run()).reason, 'emergency stop');
+  state.stop = false;
+  assert.equal((await run()).sent, true);
+  assert.equal((await run()).reason, 'already sent today');
+  const mine = sent.filter((m) => m.to === '966551112222');
+  assert.equal(mine.length, 1);
+  assert.match(mine[0].text.body, /Orders: 1 \| Sales: 10\.00/);
+  void ctx;
+});

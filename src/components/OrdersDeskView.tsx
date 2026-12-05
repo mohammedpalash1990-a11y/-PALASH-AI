@@ -47,6 +47,8 @@ interface Settings {
     templates: Record<'accepted' | 'preparing' | 'ready' | 'completed' | 'cancelled' | 'needs_owner', string>;
   };
   busy: { message: string };
+  followUp: { enabled: boolean; delayMinutes: number; message: string };
+  summary: { enabled: boolean; phone: string; time: string };
 }
 
 interface OrdersDeskViewProps {
@@ -711,6 +713,47 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
                   <textarea rows={3} className={`${inputClass} mt-1 py-2`} value={settings.messaging.templates[key]} onChange={(e) => setSettings({ ...settings, messaging: { ...settings.messaging, templates: { ...settings.messaging.templates, [key]: e.target.value } } })} />
                 </label>
               ))}
+            </div>
+            <button type="button" disabled={busy === 'settings'} onClick={saveSettings} className={`${btnPrimary} mt-5 w-full sm:w-auto`}>Save rules</button>
+          </section>
+
+          <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Automatic extras</h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">These send by themselves once switched on. Emergency Stop pauses them.</p>
+            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+              <label className="flex min-h-[42px] items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100 sm:col-span-2">
+                <input type="checkbox" className="h-5 w-5 accent-teal-700" checked={settings.followUp.enabled} onChange={(e) => setSettings({ ...settings, followUp: { ...settings.followUp, enabled: e.target.checked } })} />
+                Thank the customer after an order is completed
+              </label>
+              {settings.followUp.enabled && (
+                <>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    Send after (minutes)
+                    <input type="number" min="5" max="1440" className={`${inputClass} mt-1`} value={settings.followUp.delayMinutes} onChange={(e) => setSettings({ ...settings, followUp: { ...settings.followUp, delayMinutes: Number(e.target.value) } })} />
+                  </label>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    Message
+                    <textarea rows={3} className={`${inputClass} mt-1 py-2`} value={settings.followUp.message} onChange={(e) => setSettings({ ...settings, followUp: { ...settings.followUp, message: e.target.value } })} />
+                  </label>
+                </>
+              )}
+              <label className="flex min-h-[42px] items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100 sm:col-span-2">
+                <input type="checkbox" className="h-5 w-5 accent-teal-700" checked={settings.summary.enabled} onChange={(e) => setSettings({ ...settings, summary: { ...settings.summary, enabled: e.target.checked } })} />
+                Send me a summary every day on WhatsApp
+              </label>
+              {settings.summary.enabled && (
+                <>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    My WhatsApp number (with country code)
+                    <input inputMode="tel" className={`${inputClass} mt-1`} value={settings.summary.phone} onChange={(e) => setSettings({ ...settings, summary: { ...settings.summary, phone: e.target.value } })} />
+                  </label>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    Time
+                    <input type="time" className={`${inputClass} mt-1`} value={settings.summary.time} onChange={(e) => setSettings({ ...settings, summary: { ...settings.summary, time: e.target.value } })} />
+                  </label>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 sm:col-span-2">WhatsApp only delivers this if you have messaged your business number in the last 24 hours.</p>
+                </>
+              )}
             </div>
             <button type="button" disabled={busy === 'settings'} onClick={saveSettings} className={`${btnPrimary} mt-5 w-full sm:w-auto`}>Save rules</button>
           </section>

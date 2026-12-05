@@ -1,4 +1,5 @@
 import { normalizePhone } from './rules.ts';
+import type { BusinessSettings } from './rules.ts';
 import { deliverMessage, toOutbox } from './service.ts';
 import type { DeliveryDeps, OutboxRecord, Queryable } from './service.ts';
 import type { GenerateText } from './inbox.ts';
@@ -185,4 +186,69 @@ export async function proposeSchedule(
   const checked = parseScheduleInput(data, now);
   if (!checked.ok) return { ok: false, error: checked.error };
   return { ok: true, proposal: { ...data, runAt: checked.value.runAt.toISOString() } };
+}
+
+/* ---------- end-of-day summary to the owner ---------- */
+
+export interface SummaryResult {
+  sent: boolean;
+  reason?: string;
+}
+
+function localParts(now: Date, offsetMinutes: number) {
+  const local = new Date(now.getTime() + offsetMinutes * 60_000);
+  const iso = local.toISOString();
+  return { date: iso.slice(0, 10), hhmm: iso.slice(11, 16), startUtc: new Date(Date.parse(`${iso.slice(0, 10)}T00:00:00Z`) - offsetMinutes * 60_000) };
+}
+
+/**
+ * Sends one summary per local day, after the configured time, to the owner's own number.
+ * The day is claimed atomically first, so overlapping runners can never send it twice.
+ */
+export async function runDailySummary(
+  pool: Queryable,
+  deps: DeliveryDeps,
+  settings: BusinessSettings,
+  now: Date,
+  opts: { emergencyStop: boolean },
+): Promise<SummaryResult> {
+  const cfg = settings.summary;
+  if (!cfg.enabled) return { sent: false, reason: 'disabled' };
+  if (opts.emergencyStop) return { sent: false, reason: 'emergency stop' };
+  const phone = normalizePhone(cfg.phone);
+  if (phone.length < 7) return { sent: false, reason: 'no owner phone number' };
+  const { date, hhmm, startUtc } = localParts(now, settings.orders.openHours.utcOffsetMinutes);
+  if (hhmm < cfg.time) return { sent: false, reason: 'not time yet' };
+
+  const claim = await pool.query(
+    `INSERT INTO agent_settings(key,value) VALUES('business_summary_state', jsonb_build_object('lastDate',$1::text))
+     ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()
+     WHERE agent_settings.value->>'lastDate' IS DISTINCT FROM $1::text
+     RETURNING key`,
+    [date],
+  );
+  if (!claim.rows.length) return { sent: false, reason: 'already sent today' };
+
+  const stats = await pool.query(
+    `SELECT count(*) FILTER (WHERE status<>'cancelled')::int AS orders,
+            COALESCE(sum(total) FILTER (WHERE status<>'cancelled'),0)::float AS sales,
+            count(*) FILTER (WHERE status='cancelled')::int AS cancelled,
+            count(*) FILTER (WHERE status='new')::int AS waiting
+     FROM biz_orders WHERE created_at >= $1`,
+    [startUtc.toISOString()],
+  );
+  const inbox = await pool.query(`SELECT count(*)::int AS n FROM biz_inbox WHERE status IN ('new','drafted')`).catch(() => ({ rows: [{ n: 0 }] }));
+  const r = stats.rows[0];
+  const body = [
+    `${settings.businessName} - summary for ${date}`,
+    `Orders: ${r.orders} | Sales: ${Number(r.sales).toFixed(2)}`,
+    `Cancelled: ${r.cancelled} | Still waiting for you: ${r.waiting}`,
+    `Customer messages to review: ${inbox.rows[0].n}`,
+  ].join('\n');
+  const queued = await pool.query(
+    `INSERT INTO biz_outbox(order_id,channel,recipient,kind,body,status) VALUES(NULL,'whatsapp',$1,'daily_summary',$2,'draft') RETURNING *`,
+    [phone, body],
+  );
+  const sent = await deliverMessage(pool, toOutbox(queued.rows[0]).id, deps);
+  return sent?.status === 'sent' ? { sent: true } : { sent: false, reason: sent?.error ?? 'sending failed' };
 }
