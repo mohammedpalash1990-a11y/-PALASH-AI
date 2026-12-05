@@ -29,7 +29,7 @@ import {
   verifyMetaSignature,
 } from './inbox.ts';
 import type { GenerateText } from './inbox.ts';
-import { buildChatPrompt, openGeminiStream, relayGeminiStream } from './chat.ts';
+import { buildChatPrompt, businessSnapshot, clearChat, ensureChatSchema, loadChat, openGeminiStream, relayGeminiStream, saveChat } from './chat.ts';
 import {
   cancelSchedule,
   createSchedule,
@@ -112,7 +112,7 @@ const idFrom = (value: string) => {
 /** Owner-authenticated routes. Returns null when the path is not a business route. */
 export async function handleBusinessRoutes(request: Request, url: URL, ctx: BusinessContext): Promise<Response | null> {
   const path = url.pathname;
-  const isBusinessPath = path.startsWith('/api/business/') || path === '/api/orders' || path.startsWith('/api/orders/') || path.startsWith('/api/outbox') || path.startsWith('/api/inbox') || path.startsWith('/api/schedules') || path === '/api/chat/stream';
+  const isBusinessPath = path.startsWith('/api/business/') || path === '/api/orders' || path.startsWith('/api/orders/') || path.startsWith('/api/outbox') || path.startsWith('/api/inbox') || path.startsWith('/api/schedules') || path === '/api/chat/stream' || path.startsWith('/api/chat/');
   if (!isBusinessPath) return null;
   const { json, pool } = ctx;
 
@@ -121,6 +121,7 @@ export async function handleBusinessRoutes(request: Request, url: URL, ctx: Busi
     await ensureSchema(pool);
     await ensureInboxSchema(pool);
     await ensureScheduleSchema(pool);
+    await ensureChatSchema(pool);
     const actor = ctx.identity?.email ?? 'owner';
     const now = (ctx.now ?? (() => new Date()))();
 
@@ -140,6 +141,23 @@ export async function handleBusinessRoutes(request: Request, url: URL, ctx: Busi
       return json({ secret, note: 'Copy this secret now. It cannot be shown again.' }, 201);
     }
 
+    if (path === '/api/chat/history' && request.method === 'GET') {
+      return json({ messages: await loadChat(pool, Number(url.searchParams.get('limit')) || 60) });
+    }
+    if (path === '/api/chat/history' && request.method === 'POST') {
+      // Used by the command path, whose replies are produced elsewhere, to keep one shared conversation.
+      const body = await readBody(request);
+      if (!body.ok) return json({ error: body.error }, body.status);
+      const list = Array.isArray((body.value as any)?.messages) ? (body.value as any).messages.slice(0, 4) : [];
+      for (const m of list) {
+        if (m && (m.role === 'user' || m.role === 'assistant')) await saveChat(pool, m.role, String(m.content ?? ''), String(m.agentName ?? ''));
+      }
+      return json({ saved: list.length }, 201);
+    }
+    if (path === '/api/chat/clear' && request.method === 'POST') {
+      await clearChat(pool);
+      return json({ cleared: true });
+    }
     if (path === '/api/chat/stream' && request.method === 'POST') {
       if (await emergencyStopped(ctx)) return json({ error: 'Emergency Stop is active' }, 423);
       const body = await readBody(request);
@@ -148,12 +166,14 @@ export async function handleBusinessRoutes(request: Request, url: URL, ctx: Busi
       const message = String(input.message ?? '').trim();
       if (!message) return json({ error: 'Chat message cannot be empty' }, 400);
       if (message.length > 6000) return json({ error: 'Message exceeds 6000 characters' }, 413);
-      const history = Array.isArray(input.history)
-        ? input.history.filter((m: any) => m && (m.role === 'user' || m.role === 'assistant')).map((m: any) => ({ role: m.role, content: String(m.content ?? '') }))
-        : [];
-      const opened = await openGeminiStream(buildChatPrompt(message, history, String(input.agentName || 'PALASH AI Chief Agent').slice(0, 60)), ctx.env ?? {}, ctx.fetchImpl ?? fetch);
+      // The server keeps the conversation, so a reload, another device or another screen never loses it.
+      const history = (await loadChat(pool, 12)).map((m) => ({ role: m.role, content: m.content }));
+      const agentName = String(input.agentName || 'PALASH AI Chief Agent').slice(0, 60);
+      const context = await businessSnapshot(pool, await getSettings(pool));
+      const opened = await openGeminiStream(buildChatPrompt(message, history, agentName, context), ctx.env ?? {}, ctx.fetchImpl ?? fetch);
       if (!opened.ok) return json({ error: opened.error }, opened.status);
-      return new Response(relayGeminiStream(opened.body), {
+      await saveChat(pool, 'user', message);
+      return new Response(relayGeminiStream(opened.body, (text) => saveChat(pool, 'assistant', text, agentName)), {
         status: 200,
         headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' },
       });

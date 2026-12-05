@@ -48,6 +48,39 @@ export const AgentsChatView: React.FC<AgentsChatViewProps> = ({
   const [chatBusy, setChatBusy] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
+
+  // The conversation lives on the server, so it survives leaving this screen, reloads and other devices.
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/chat/history?limit=60', { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { messages?: Array<{ id: number; role: 'user' | 'assistant'; agentName: string; content: string; createdAt: string }> } | null) => {
+        if (cancelled || !data?.messages?.length) return;
+        setMessages((prev) =>
+          prev.length
+            ? prev
+            : data.messages!.map((m) => ({ id: `h-${m.id}`, role: m.role, agentName: m.agentName || undefined, content: m.content, timestamp: m.createdAt })),
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  const saveTurn = (userText: string, reply: string, agentName: string) => {
+    fetch('/api/chat/history', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ messages: [{ role: 'user', content: userText }, { role: 'assistant', content: reply, agentName }] }),
+    }).catch(() => undefined);
+  };
+
+  const clearConversation = async () => {
+    if (!window.confirm('Clear the whole conversation?')) return;
+    await fetch('/api/chat/clear', { method: 'POST', headers: { Authorization: `Bearer ${token}` } }).catch(() => undefined);
+    setMessages([]);
+  };
   const [integrations, setIntegrations] = useState<Array<{ id: string; name: string; connected: boolean; setup?: string; accountName?: string | null; publishingSupported?: boolean }>>([]);
   const [integrationProvider, setIntegrationProvider] = useState('facebook_page');
   const [integrationToken, setIntegrationToken] = useState('');
@@ -303,16 +336,18 @@ export const AgentsChatView: React.FC<AgentsChatViewProps> = ({
         throw new Error('PALASH AI returned an empty response. Your message is available to retry.');
       }
 
+      const replyName = data.agentName || agents.find((agent) => agent.id === selectedAgentId)?.name || 'PALASH AI';
       setMessages((prev) => [
         ...prev,
         {
           id: `m-${Date.now()}-ai`,
           role: 'assistant',
-          agentName: data.agentName || agents.find((agent) => agent.id === selectedAgentId)?.name || 'PALASH AI',
+          agentName: replyName,
           content: data.reply as string,
           timestamp: data.timestamp || new Date().toISOString(),
         },
       ]);
+      saveTurn(trimmed, data.reply as string, replyName);
     } catch (error) {
       setChatInput(trimmed);
       setChatError(error instanceof Error
@@ -424,6 +459,11 @@ export const AgentsChatView: React.FC<AgentsChatViewProps> = ({
                   </option>
                 ))}
               </select>
+              {messages.length > 0 && (
+                <button type="button" onClick={clearConversation} className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200">
+                  Clear chat
+                </button>
+              )}
             </div>
           </div>
 

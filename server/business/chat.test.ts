@@ -61,3 +61,33 @@ test('prompt keeps history short and marks roles', () => {
   assert.match(p, /Assistant: m29/);
   assert.match(p, /Owner: now$/);
 });
+
+test('conversation is stored on the server and the next prompt contains earlier turns and real business data', async () => {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const db = new PGlite();
+  await db.exec(`CREATE TABLE agent_settings (key TEXT PRIMARY KEY, value JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
+    CREATE TABLE activity_logs (id BIGSERIAL PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, details JSONB NOT NULL DEFAULT '{}'::jsonb, created_at TIMESTAMPTZ NOT NULL DEFAULT now());`);
+  const pool = { async query(t: string, p?: unknown[]) { const r = await db.query(t, p as any[]); return { rows: r.rows as any[], rowCount: r.affectedRows ?? r.rows.length }; } };
+  const bodies: string[] = [];
+  const f = (async (_u: any, init: any) => {
+    bodies.push(JSON.parse(init.body).contents[0].parts[0].text);
+    return sse(['data: {"candidates":[{"content":{"parts":[{"text":"Noted, tea costs 5."}]}}]}\n\n']);
+  }) as typeof fetch;
+  const ctx: BusinessContext = { ...ctxWith(f), pool };
+  const call = async (path: string, method: string, body?: unknown) => {
+    const url = new URL(`https://t.test${path}`);
+    return handleBusinessRoutes(new Request(url, { method, body: body === undefined ? undefined : JSON.stringify(body) }), url, ctx);
+  };
+  await call('/api/orders', 'POST', { externalId: 'c1', customer: { name: 'Ali', contact: '', channel: 'none' }, items: [{ name: 'Tea', quantity: 1, price: 5 }] });
+  const first = await call('/api/chat/stream', 'POST', { message: 'Remember tea costs 5' });
+  await first!.text();
+  const second = await call('/api/chat/stream', 'POST', { message: 'What did I just tell you?' });
+  await second!.text();
+  assert.match(bodies[1], /Remember tea costs 5/);
+  assert.match(bodies[1], /Noted, tea costs 5\./);
+  assert.match(bodies[1], /Orders waiting for the owner: #1 Ali/);
+  const hist = await (await call('/api/chat/history', 'GET'))!.json() as any;
+  assert.deepEqual(hist.messages.map((m: any) => m.role), ['user', 'assistant', 'user', 'assistant']);
+  await call('/api/chat/clear', 'POST');
+  assert.equal(((await (await call('/api/chat/history', 'GET'))!.json()) as any).messages.length, 0);
+});
