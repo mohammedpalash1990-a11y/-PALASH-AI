@@ -130,6 +130,13 @@ const TEMPLATE_LABEL: Record<keyof Settings['messaging']['templates'], string> =
   cancelled: 'Cancelled',
 };
 
+/** Older backends may not send the newer sections; never let a missing one blank the screen. */
+const withDefaults = (value: Settings): Settings => ({
+  ...value,
+  followUp: value.followUp ?? { enabled: false, delayMinutes: 60, message: '' },
+  summary: value.summary ?? { enabled: false, phone: '', time: '22:00' },
+});
+
 const inputClass =
   'w-full min-h-[42px] rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:border-teal-600 focus:outline-hidden dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
 const btnPrimary =
@@ -186,7 +193,7 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
           // Background refreshes must not overwrite rules the owner is still editing.
           if (!quiet || !settingsLoaded.current) {
             settingsLoaded.current = true;
-            setSettings(d.data.settings);
+            setSettings(withDefaults(d.data.settings));
             setBlockedText((d.data.settings.orders.blockedItems || []).join(', '));
           }
         } else if (!quiet) {
@@ -389,10 +396,9 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
         <div className="-mx-1 flex min-w-0 flex-1 gap-2 overflow-x-auto px-1 pb-1">
           {tabButton('orders', 'Orders', newCount)}
-          {tabButton('inbox', 'Inbox', inboxCount)}
           {tabButton('schedule', 'Schedule')}
-          {tabButton('messages', 'Customer messages', draftCount)}
-          {tabButton('rules', 'Rules & connection')}
+          {tabButton('messages', 'Messages', draftCount + inboxCount)}
+          {tabButton('rules', 'Settings')}
         </div>
         <button type="button" onClick={() => load(true)} className={btnGhost} aria-label="Refresh">
           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> <span className="hidden sm:inline">Refresh</span>
@@ -494,8 +500,8 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
           </section>
 
           <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">Add a test order</h2>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Use this to try your rules before connecting a POS.</p>
+            <details>
+            <summary className="cursor-pointer text-sm font-semibold text-slate-700 dark:text-slate-200">Try a test order</summary>
             <form onSubmit={createTestOrder} className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
               <input className={inputClass} placeholder="Customer name" value={test.name} onChange={(e) => setTest({ ...test, name: e.target.value })} aria-label="Customer name" />
               <input className={inputClass} placeholder="WhatsApp number (optional)" inputMode="tel" value={test.phone} onChange={(e) => setTest({ ...test, phone: e.target.value })} aria-label="WhatsApp number" />
@@ -504,11 +510,12 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
               <input className={inputClass} placeholder="Price" type="number" min="0" step="0.01" required value={test.price} onChange={(e) => setTest({ ...test, price: e.target.value })} aria-label="Price" />
               <button type="submit" disabled={busy === 'test-order'} className={`${btnPrimary} sm:col-span-2 lg:col-span-5`}>Add test order</button>
             </form>
+            </details>
           </section>
         </>
       )}
 
-      {tab === 'inbox' && (
+      {tab === 'messages' && (
         <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
           <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Customer inbox</h2>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -662,6 +669,9 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
                 Highest total to auto-accept
                 <input type="number" min="0" className={`${inputClass} mt-1`} value={settings.orders.maxAutoTotal} onChange={(e) => setOrderRule({ maxAutoTotal: Number(e.target.value) })} />
               </label>
+              <details className="sm:col-span-2">
+              <summary className="cursor-pointer text-sm font-semibold text-slate-700 dark:text-slate-200">More rules</summary>
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
                 Most items to auto-accept
                 <input type="number" min="1" className={`${inputClass} mt-1`} value={settings.orders.maxAutoItems} onChange={(e) => setOrderRule({ maxAutoItems: Number(e.target.value) })} />
@@ -691,6 +701,8 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
                   </label>
                 </div>
               )}
+              </div>
+              </details>
             </div>
           </section>
 
@@ -706,6 +718,8 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
             <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
               Messages need WhatsApp Business or Facebook connected under Integrations. You can use {'{customer}'}, {'{order}'}, {'{total}'}, {'{currency}'} and {'{business}'}.
             </p>
+            <details className="mt-4">
+            <summary className="cursor-pointer text-sm font-semibold text-slate-700 dark:text-slate-200">Edit the message texts</summary>
             <div className="mt-4 grid gap-4 sm:grid-cols-2">
               {(Object.keys(TEMPLATE_LABEL) as Array<keyof Settings['messaging']['templates']>).map((key) => (
                 <label key={key} className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
@@ -714,7 +728,7 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
                 </label>
               ))}
             </div>
-            <button type="button" disabled={busy === 'settings'} onClick={saveSettings} className={`${btnPrimary} mt-5 w-full sm:w-auto`}>Save rules</button>
+            </details>
           </section>
 
           <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
@@ -755,7 +769,7 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
                 </>
               )}
             </div>
-            <button type="button" disabled={busy === 'settings'} onClick={saveSettings} className={`${btnPrimary} mt-5 w-full sm:w-auto`}>Save rules</button>
+            <button type="button" disabled={busy === 'settings'} onClick={saveSettings} className={`${btnPrimary} mt-5 w-full sm:w-auto`}>Save settings</button>
           </section>
 
           <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">

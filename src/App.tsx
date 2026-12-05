@@ -54,7 +54,7 @@ const SESSION_TOKEN_KEY = 'palash-ai-owner-session';
 const NAV_ITEMS: Array<{ id: NavSection; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'overview', label: 'Home', shortLabel: 'Home', icon: LayoutDashboard },
   { id: 'orders', label: 'Orders', shortLabel: 'Orders', icon: ClipboardList },
-  { id: 'agents', label: 'AI Assistant & Tasks', shortLabel: 'AI', icon: Bot },
+  { id: 'agents', label: 'Chat', shortLabel: 'AI', icon: Bot },
   { id: 'approvals', label: 'Approvals & Safety', shortLabel: 'Review', icon: ShieldCheck },
   { id: 'projects', label: 'Projects', shortLabel: 'Projects', icon: FolderKanban },
   { id: 'finance', label: 'Finance', shortLabel: 'Finance', icon: TrendingUp },
@@ -562,12 +562,14 @@ export default function App() {
               </button>
             );
           })}
-          <p className="px-3 pb-2 pt-5 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">Manage</p>
+          <details className="group" open={NAV_ITEMS.slice(4).some((n) => n.id === section)}>
+          <summary className="cursor-pointer list-none px-3 pb-2 pt-5 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">Advanced</summary>
           {NAV_ITEMS.slice(4).map((item) => {
             const Icon = item.icon;
             const active = section === item.id;
             return <button key={item.id} type="button" onClick={() => navigateToSection(item.id)} className={`workspace-nav-item flex w-full min-h-[44px] items-center gap-3 rounded-xl px-3 text-sm font-semibold transition-colors ${active ? 'is-active' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white'}`}><Icon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" /><span>{item.label}</span></button>;
           })}
+          </details>
         </nav>
         <div className="workspace-profile m-3 rounded-2xl border border-slate-100 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
           <div className="flex items-center gap-2.5">
