@@ -209,6 +209,12 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
     () => (filter === 'all' ? orders : orders.filter((o) => o.status !== 'completed' && o.status !== 'cancelled')),
     [orders, filter],
   );
+  const todayOrders = useMemo(() => {
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    return orders.filter((o) => new Date(o.createdAt) >= start && o.status !== 'cancelled');
+  }, [orders]);
+  const todaySales = todayOrders.reduce((sum, o) => sum + o.total, 0);
   const newCount = orders.filter((o) => o.status === 'new').length;
   const inboxCount = inbox.filter((m) => m.status === 'new' || m.status === 'drafted').length;
   const draftCount = messages.filter((m) => m.status === 'draft' || m.status === 'failed').length;
@@ -365,7 +371,7 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
       key={id}
       type="button"
       onClick={() => setTab(id)}
-      className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg px-4 text-sm font-semibold ${
+      className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-4 text-sm font-semibold ${
         tab === id ? 'bg-teal-700 text-white' : 'border border-slate-200 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
       }`}
     >
@@ -379,7 +385,7 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
   return (
     <div className="space-y-5">
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex flex-wrap gap-2">
+        <div className="-mx-1 flex min-w-0 flex-1 gap-2 overflow-x-auto px-1 pb-1">
           {tabButton('orders', 'Orders', newCount)}
           {tabButton('inbox', 'Inbox', inboxCount)}
           {tabButton('schedule', 'Schedule')}
@@ -387,7 +393,7 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
           {tabButton('rules', 'Rules & connection')}
         </div>
         <button type="button" onClick={() => load(true)} className={btnGhost} aria-label="Refresh">
-          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Refresh
+          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> <span className="hidden sm:inline">Refresh</span>
         </button>
       </section>
 
@@ -412,6 +418,19 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
 
       {tab === 'orders' && (
         <>
+          <section className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-4 dark:border-slate-800 dark:bg-slate-900" aria-label="Today">
+            {[
+              ['Orders today', String(todayOrders.length)],
+              ['Waiting for you', String(newCount)],
+              ['Sales today', `${todaySales.toFixed(2)}`],
+              ['Messages to review', String(draftCount + inboxCount)],
+            ].map(([label, value]) => (
+              <div key={label}>
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">{label}</p>
+                <p className="mt-1 font-display text-2xl font-bold tabular-nums text-slate-900 dark:text-white">{value}</p>
+              </div>
+            ))}
+          </section>
           <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Incoming orders</h2>
@@ -444,7 +463,7 @@ export const OrdersDeskView: React.FC<OrdersDeskViewProps> = ({ token, emergency
                           {new Date(order.createdAt).toLocaleString()}
                         </p>
                       </div>
-                      <div className="text-right">
+                      <div className="ml-auto text-right">
                         <p className="text-base font-bold tabular-nums text-slate-900 dark:text-white">{order.total.toFixed(2)} {order.currency}</p>
                         <span className={`mt-1 inline-block rounded-full px-2.5 py-0.5 text-[11px] font-bold ${STATUS_STYLE[order.status]}`}>{STATUS_LABEL[order.status]}</span>
                       </div>

@@ -53,7 +53,7 @@ const SESSION_TOKEN_KEY = 'palash-ai-owner-session';
 
 const NAV_ITEMS: Array<{ id: NavSection; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'overview', label: 'Home', shortLabel: 'Home', icon: LayoutDashboard },
-  { id: 'orders', label: 'Orders & Customers', shortLabel: 'Orders', icon: ClipboardList },
+  { id: 'orders', label: 'Orders', shortLabel: 'Orders', icon: ClipboardList },
   { id: 'agents', label: 'AI Assistant & Tasks', shortLabel: 'AI', icon: Bot },
   { id: 'approvals', label: 'Approvals & Safety', shortLabel: 'Review', icon: ShieldCheck },
   { id: 'projects', label: 'Projects', shortLabel: 'Projects', icon: FolderKanban },
